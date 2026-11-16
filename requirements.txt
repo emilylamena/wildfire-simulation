@@ -1,0 +1,9 @@
+# Local development + CI build. The browser build pins the same Panel/Bokeh
+# versions automatically (panel convert loads matching wheels from cdn.holoviz.org).
+panel==1.9.4
+bokeh==3.9.2
+numpy
+contourpy
+pillow
+xyzservices
+pytest
