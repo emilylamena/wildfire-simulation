@@ -25,7 +25,9 @@ REQUIREMENTS = ["numpy", "pillow", "contourpy", "xyzservices"]
 
 def run(cmd, cwd=ROOT):
     print("+", " ".join(cmd), flush=True)
-    subprocess.run(cmd, cwd=cwd, check=True)
+    # PYTHONUTF8=1: panel convert reads app.py with the platform default encoding,
+    # which is cp1252 on Windows and chokes on the UI's unicode symbols (°, ², ·).
+    subprocess.run(cmd, cwd=cwd, check=True, env=dict(os.environ, PYTHONUTF8="1"))
 
 
 def main():

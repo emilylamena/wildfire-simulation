@@ -1,0 +1,15 @@
+A: wind-driven grass fire
+  simulated time          600 s
+  burned area             1,097,030 m^2 = 109.7 ha = 271 acres
+  actively burning        62,217 m^2
+  front run east / west   873 m / 24 m (from the ignition point, middle row)
+  max temperature         1454 degC
+  max Courant / Peclet    0.044 / 0.77
+B: uphill run on a ridge
+  simulated time          1200 s
+  burned area             269,236 m^2 = 26.9 ha = 67 acres
+  actively burning        48,407 m^2
+  front run east / west   372 m / 18 m (from the ignition point, middle row)
+  max temperature         1361 degC
+  max Courant / Peclet    0.029 / 0.52
+figure written to examples/example_result.png

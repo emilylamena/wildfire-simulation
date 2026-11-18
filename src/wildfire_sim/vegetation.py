@@ -77,7 +77,7 @@ def fuel_fields(veg):
 
 VEG_PRESETS = [
     "Mixed (terrain-derived)",
-    "Mixed + road firebreak",
+    "Mixed + 100 m firebreak",
     "Uniform grass",
     "Uniform shrub / brush",
     "Uniform timber",
@@ -116,8 +116,11 @@ def terrain_derived(landscape, seed=3):
     return veg
 
 
-def add_road(veg, landscape, width_m=20.0):
-    """Straight E-W road (firebreak) across the northern third of the domain."""
+def add_road(veg, landscape, width_m=100.0):
+    """Straight E-W cleared firebreak (no fuel, F0 = 0) across the northern third.
+    In this model a break must be several diffusion lengths wide to hold: with the
+    default parameters 100 m holds in light wind (<= ~6 m/s) but is breached by
+    advected heat in strong wind (>= ~12 m/s); 20 m roads never hold."""
     ny, nx = veg.shape
     y = landscape.y
     yc = 0.7 * y[-1]
@@ -136,7 +139,7 @@ def make_vegetation(preset, landscape, uploaded=None):
         return np.full(shape, 4, np.int16), ""
     if preset == "Uniform timber":
         return np.full(shape, 5, np.int16), ""
-    if preset == "Mixed + road firebreak":
+    if preset == "Mixed + 100 m firebreak":
         return add_road(terrain_derived(landscape), landscape), ""
     if preset == "Land cover (real, from location)":
         if landscape.landcover is not None and landscape.landcover.shape == shape:

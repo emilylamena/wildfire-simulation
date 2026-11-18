@@ -62,12 +62,12 @@ def test_fire_runs_faster_uphill():
 def test_barren_cells_never_burn():
     L = make_preset("Flat plain", 1500.0, 96)
     veg = np.full(L.shape, 4, np.int16)
-    veg[:, 60:64] = 2                           # 4-cell road (~63 m) firebreak
+    veg[:, 58:66] = 2                           # 8-cell (~126 m) firebreak
     m = FireModel(L, veg, FireParams(wind_speed=0.0))
     m.ignite_preset("Center point")
     m.step(1500)
-    assert not m.burned_mask[:, 60:64].any()
-    assert m.burned_mask[:, 64:].sum() == 0     # wide break holds without wind
+    assert not m.burned_mask[:, 58:66].any()
+    assert m.burned_mask[:, 66:].sum() == 0     # wide break holds without wind
 
 
 def test_dem_upload_roundtrip():

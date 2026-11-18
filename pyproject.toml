@@ -12,7 +12,7 @@ requires-python = ">=3.10"
 dependencies = ["numpy"]
 
 [project.optional-dependencies]
-app = ["panel>=1.4", "bokeh>=3.4", "contourpy", "pillow"]
+app = ["panel>=1.4", "bokeh>=3.4", "contourpy", "xyzservices"]
 dev = ["pytest"]
 
 [tool.setuptools.packages.find]

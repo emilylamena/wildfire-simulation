@@ -1,14 +1,49 @@
-"""Thomas (tridiagonal matrix) algorithm solvers.
+"""Thomas algorithm (TDMA): direct solver for tridiagonal linear systems.
 
-``TDMAsolver`` is reproduced from GPGN436/536 Module 05 (Parabolic PDEs) and is
-kept as the reference implementation.
+WHY WE NEED IT
+--------------
+Every ADI half-step (see adi.py) turns the 2-D PDE into many independent 1-D
+implicit problems, one per grid line. Each one is a tridiagonal system
 
-``TDMAsolver_batch`` is the *same* algorithm (forward elimination followed by
-back substitution), but it solves many independent tridiagonal systems at once.
-Each ADI half-step needs one tridiagonal solve per grid line (ny-2 solves along x,
-then nx-2 solves along y). Calling the pure-Python ``TDMAsolver`` that many times
-per time step is too slow inside Pyodide, so the batched version loops over the
-*system length* and vectorises across the *batch* of systems with NumPy.
+    a[i] * x[i-1] + b[i] * x[i] + c[i] * x[i+1] = d[i],     i = 0 .. N-1
+
+i.e. the matrix has non-zeros only on the main diagonal (b), the sub-diagonal
+(a) and the super-diagonal (c):
+
+    | b0 c0             |   | x0 |   | d0 |
+    | a1 b1 c1          |   | x1 |   | d1 |
+    |    a2 b2 c2       | * | x2 | = | d2 |
+    |       .  .  .     |   | .. |   | .. |
+    |          aN bN    |   | xN |   | dN |
+
+Gaussian elimination on this structure needs only O(N) operations instead of
+O(N^3) for a dense matrix: that is the Thomas algorithm.
+
+THE ALGORITHM (two sweeps)
+--------------------------
+1. Forward elimination: walk down the rows and use row i-1 to eliminate the
+   sub-diagonal entry a[i] of row i. With multiplier m = a[i] / b[i-1]:
+        b[i] <- b[i] - m * c[i-1]
+        d[i] <- d[i] - m * d[i-1]
+   The matrix is now upper bidiagonal (only b and c remain).
+2. Back substitution: the last row is now  b[N-1] x[N-1] = d[N-1], so
+        x[N-1] = d[N-1] / b[N-1]
+   and walking back up,
+        x[i]   = (d[i] - c[i] * x[i+1]) / b[i]
+
+The algorithm needs no pivoting and is stable when the matrix is diagonally
+dominant (|b| >= |a| + |c|). For our ADI matrices this holds whenever the cell
+Peclet number |v| dx / kappa <= 2 (see adi.py), and it always holds for pure
+diffusion.
+
+TWO VERSIONS
+------------
+``TDMAsolver``        Reproduced from GPGN436/536 Module 05: one system per call.
+``TDMAsolver_batch``  The same two sweeps, but applied to M systems at once.
+                      The Python loop runs over the N rows, and each row
+                      operation updates all M systems in one NumPy call. One ADI
+                      half-step needs ~100+ solves, so this is ~14x faster,
+                      which matters inside Pyodide (Python compiled to WebAssembly).
 """
 import numpy as np
 
@@ -28,12 +63,13 @@ def TDMAsolver(a, b, c, d):
         Note: a,b,c all have the same size. The first element of a and last
         element of c are not used.
 
-    (Module 05, GPGN436/536)
+    (Module 05, GPGN436/536; kept as the reference implementation and used by
+    the tests to check TDMAsolver_batch.)
     '''
     nf = len(d)  # number of equations
     ac, bc, cc, dc = map(lambda v: np.array(v, dtype=float), (a, b, c, d))  # copy arrays
 
-    ## . . Forward sweep
+    ## . . Forward sweep: eliminate the sub-diagonal
     for it in range(1, nf):
         mc = ac[it] / bc[it - 1]
         bc[it] = bc[it] - mc * cc[it - 1]  # . . Overwriting b
@@ -60,18 +96,19 @@ def TDMAsolver_batch(a, b, c, d):
     output:
         x : solution, shape (N, M)
 
-        Axis 0 runs along each tridiagonal system (the implicit direction) and
-        axis 1 indexes the independent systems (grid lines). Storing the arrays
-        this way keeps every row access contiguous in memory.
+        Axis 0 runs ALONG each tridiagonal system (the implicit direction) and
+        axis 1 indexes the independent systems (the grid lines). With this
+        layout b[it] is one contiguous row holding entry `it` of every system,
+        so each line of the loop below is a single fast vector operation.
         As in TDMAsolver, a[0] and c[-1] are not used.
     '''
     nf = d.shape[0]
-    bc = np.array(b, dtype=float)  # copies: inputs are not overwritten
-    dc = np.array(d, dtype=float)
+    bc = np.array(b, dtype=float)   # copies, so the caller's arrays are untouched
+    dc = np.array(d, dtype=float)   # (the ADI coefficients are reused every step)
 
-    ## . . Forward sweep (vectorised over all systems)
+    ## . . Forward sweep: same update as TDMAsolver, for all M systems at once
     for it in range(1, nf):
-        mc = a[it] / bc[it - 1]
+        mc = a[it] / bc[it - 1]          # multiplier for every system (length M)
         bc[it] -= mc * c[it - 1]
         dc[it] -= mc * dc[it - 1]
 

@@ -1,9 +1,18 @@
-# Local development + CI build. The browser build pins the same Panel/Bokeh
-# versions automatically (panel convert loads matching wheels from cdn.holoviz.org).
+# Standalone simulation, tests, verification notebook and site build.
+#   python -m venv .venv && .venv/Scripts/activate   (Windows; source .venv/bin/activate elsewhere)
+#   pip install -r requirements.txt && pip install -e .
+#
+# Simulation core (src/wildfire_sim) only needs numpy (+ pillow for real-location data).
+numpy>=1.26
+pillow>=10
+# Web app (app.py) and the Pyodide site build. The browser build loads these
+# exact Panel/Bokeh versions from cdn.holoviz.org, so keep them pinned.
 panel==1.9.4
 bokeh==3.9.2
-numpy
 contourpy
-pillow
 xyzservices
+# Verification notebook + tests
+matplotlib>=3.8
+jupyter
+nbconvert
 pytest

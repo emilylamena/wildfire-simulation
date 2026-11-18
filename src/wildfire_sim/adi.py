@@ -1,36 +1,85 @@
-"""2-D convection-diffusion solver: Alternating Direction Implicit (ADI) + Thomas.
+r"""2-D convection-diffusion solver: Alternating Direction Implicit (ADI) + Thomas.
 
-This generalises ``Solve_2D_Convection_Diffusion_homogeneous_Thomas`` from
-GPGN436/536 Module 05 to coefficients that vary from cell to cell:
+This module solves the TRANSPORT part of the wildfire model,
 
-    dphi/dt + vx dphi/dx + vy dphi/dy = d/dx(K dphi/dx) + d/dy(K dphi/dy)
+    dphi/dt + vx dphi/dx + vy dphi/dy = d/dx(K dphi/dx) + d/dy(K dphi/dy)      (1)
 
-with K = K(x, y), vx = vx(x, y), vy = vy(x, y).
+for temperature phi(x, y, t) [degC], where K(x, y) [m^2/s] is the thermal
+diffusivity and (vx, vy)(x, y) [m/s] is the convection (advection) velocity.
+It generalises ``Solve_2D_Convection_Diffusion_homogeneous_Thomas`` from
+GPGN436/536 Module 05, which assumed constant K, vx and vy, to coefficients
+that change from cell to cell (fuel type, terrain slope).
 
-Discretisation (same as Module 05, Peaceman-Rachford ADI, scaled by 4):
+This is a PARABOLIC PDE: information diffuses in all directions, and the
+convection term only shifts and tilts the solution.
 
-    half-step 1 : implicit in x, explicit in y   (U  -> U1)
-    half-step 2 : implicit in y, explicit in x   (U1 -> U )
+==============================================================================
+STEP 1: Split the right-hand side into an x part and a y part
+==============================================================================
+Write (1) as  dphi/dt = Lx(phi) + Ly(phi)  with
 
-With A = K dt/dx^2 and C = v dt/dx, the Module 05 x-implicit operator is
+    Lx(phi) = d/dx(K dphi/dx) - vx dphi/dx       (everything with x-derivatives)
+    Ly(phi) = d/dy(K dphi/dy) - vy dphi/dy       (everything with y-derivatives)
 
-    -(C+2A) U*[i-1] + 4(1+A) U*[i] + (C-2A) U*[i+1]
+==============================================================================
+STEP 2: Peaceman-Rachford ADI time stepping (as in Module 05)
+==============================================================================
+A fully implicit 2-D step would need one big (nx*ny) x (nx*ny) sparse solve.
+ADI avoids that by splitting the step dt into two half-steps, each implicit in
+ONE direction only:
 
-For a variable diffusivity we use the conservative face-averaged form,
-K[i+1/2] = (K[i]+K[i+1])/2, so the west/east diffusion numbers Aw, Ae differ:
+  half-step 1 (n -> *):    (phi* - phi^n) / (dt/2) = Lx(phi*)  + Ly(phi^n)
+  half-step 2 (* -> n+1):  (phi^{n+1} - phi*) / (dt/2) = Lx(phi*) + Ly(phi^{n+1})
 
-    sub  = l - 2 Aw          (coefficient of U[i-1])
-    diag = 4 + c + 2(Aw+Ae)  (coefficient of U[i]  )
-    sup  = r - 2 Ae          (coefficient of U[i+1])
+In half-step 1 only the x-neighbours are unknown, so each grid ROW is an
+independent tridiagonal system. In half-step 2 each grid COLUMN is one. The
+scheme is unconditionally stable for diffusion and second-order accurate in
+time and space (for smooth, constant-coefficient problems).
 
-where (l, c, r) is the convection stencil:
+==============================================================================
+STEP 3: Finite differences (node i, spacing dx)
+==============================================================================
+  Diffusion, conservative form with face diffusivities K_{i+-1/2}:
+      d/dx(K dphi/dx) ~ [K_e (phi_{i+1} - phi_i) - K_w (phi_i - phi_{i-1})] / dx^2
+      K_e = (K_i + K_{i+1})/2 ,   K_w = (K_i + K_{i-1})/2
+  Convection, centered (Module 05):
+      vx dphi/dx ~ vx (phi_{i+1} - phi_{i-1}) / (2 dx)
 
-    centered (Module 05 default) : l = -C,     c = 0,          r = C
-    upwind   (optional toggle)   : l = -2C+,   c = 2C+ - 2C-,  r = 2C-
-                                   with C+ = max(C,0), C- = min(C,0)
+Multiply half-step 1 by 4 (as in Module 05, to clear the fractions), and
+define the dimensionless numbers
 
-The explicit side of the other direction is (-sub, 8-diag, -sup), which
-reproduces Module 05 exactly when K and v are constant.
+      Aw = K_w dt / dx^2 , Ae = K_e dt / dx^2      (diffusion numbers, "alpha")
+      C  = vx dt / dx                              (Courant number)
+
+The implicit (left-hand) side of half-step 1 becomes, for every node i,
+
+   -(C + 2 Aw) phi*_{i-1} + (4 + 2 Aw + 2 Ae) phi*_i + (C - 2 Ae) phi*_{i+1}
+        \___ sub ___/        \_____ diag _____/        \___ sup ___/
+
+which is Module 05's  -(C+2A), 4(1+A), (C-2A)  when Aw = Ae = A.
+The explicit (right-hand) side uses the same numbers in the y direction with
+the opposite sign:   -subY phi_{j-1} + (8 - diagY) phi_j - supY phi_{j+1}.
+
+Optional upwind convection (toggle in the app): replace the centered stencil
+(l, c, r) = (-C, 0, C) by (-2C+, 2C+ - 2C-, 2C-), with C+ = max(C, 0) and
+C- = min(C, 0). It is first-order accurate but never oscillates.
+
+==============================================================================
+STEP 4: Boundary conditions
+==============================================================================
+Dirichlet on all four edges: phi = LB (x=xmin), RB (x=xmax), BB (y=ymin),
+TB (y=ymax). Only interior nodes are unknowns. The known boundary value in
+the first and last equation of each line is moved to the right-hand side:
+    d[0]  -= sub[0]  * phi_boundary_left
+    d[-1] -= sup[-1] * phi_boundary_right
+
+==============================================================================
+Numerical diagnostics
+==============================================================================
+  Courant number  C  = |v| dt / dx   -> accuracy of the convection term
+  cell Peclet     Pe = |v| dx / K    -> with the centered scheme, Pe > 2 makes
+     an off-diagonal coefficient change sign. The matrix loses diagonal
+     dominance and the solution can develop small wiggles (over/undershoots).
 
 Index convention: arrays are U[iy, ix] (rows = y, columns = x), so that
 ``imshow(U, origin='lower')`` puts x on the horizontal axis. (Module 05 stores
@@ -45,15 +94,17 @@ from .thomas import TDMAsolver_batch
 
 @dataclass
 class ADICoefficients:
-    """Tridiagonal coefficients at interior nodes, shape (ny-2, nx-2).
+    """Tridiagonal coefficients at the interior nodes, each of shape (ny-2, nx-2).
 
+    They depend only on K, v, dx, dy and dt, so they are computed once and
+    reused every time step (and rebuilt only when a slider changes).
     The x-direction arrays are also stored transposed (contiguous) because the
-    batched Thomas solver expects the implicit direction on axis 0.
+    batched Thomas solver wants the implicit direction on axis 0.
     """
-    subX: np.ndarray
-    diagX: np.ndarray
-    supX: np.ndarray
-    subY: np.ndarray
+    subX: np.ndarray     # coefficient of phi[i-1] in the x-implicit equations
+    diagX: np.ndarray    # coefficient of phi[i]
+    supX: np.ndarray     # coefficient of phi[i+1]
+    subY: np.ndarray     # same three for the y-implicit equations
     diagY: np.ndarray
     supY: np.ndarray
     subX_T: np.ndarray
@@ -64,11 +115,14 @@ class ADICoefficients:
 
 
 def _convection_stencil(C, scheme):
+    """Return the convection stencil (l, c, r): coefficients of phi[i-1],
+    phi[i] and phi[i+1] for the term 4*(dt/2)*v*dphi/dx = 2 dt v dphi/dx."""
     if scheme == "upwind":
-        Cp = np.maximum(C, 0.0)
-        Cm = np.minimum(C, 0.0)
+        # one-sided difference taken from the side the flow comes FROM
+        Cp = np.maximum(C, 0.0)          # flow in +x: use phi_i - phi_{i-1}
+        Cm = np.minimum(C, 0.0)          # flow in -x: use phi_{i+1} - phi_i
         return -2.0 * Cp, 2.0 * Cp - 2.0 * Cm, 2.0 * Cm
-    # centered (Module 05)
+    # centered (Module 05):  C * (phi_{i+1} - phi_{i-1})
     return -C, np.zeros_like(C), C
 
 
@@ -91,20 +145,21 @@ def build_adi_coefficients(K, vx, vy, dx, dy, dt, scheme="centered"):
     vx = np.broadcast_to(np.asarray(vx, dtype=float), shape)
     vy = np.broadcast_to(np.asarray(vy, dtype=float), shape)
 
-    ## . . Face-averaged diffusivities at interior nodes
+    ## . . Face-averaged diffusivities at interior nodes (conservative form):
+    ## . . Kw = K at the west face (i-1/2), Ke east (i+1/2), Ks south, Kn north
     Kc = K[1:-1, 1:-1]
     Kw = 0.5 * (Kc + K[1:-1, :-2])
     Ke = 0.5 * (Kc + K[1:-1, 2:])
     Ks = 0.5 * (Kc + K[:-2, 1:-1])
     Kn = 0.5 * (Kc + K[2:, 1:-1])
 
-    ## . . Diffusivity numbers (alpha) and Courant numbers (C)
+    ## . . Diffusivity numbers (alpha) and Courant numbers (C), as in Module 05
     AXw, AXe = Kw * dt / (dx * dx), Ke * dt / (dx * dx)
     AYs, AYn = Ks * dt / (dy * dy), Kn * dt / (dy * dy)
     CX = vx[1:-1, 1:-1] * dt / dx
     CY = vy[1:-1, 1:-1] * dt / dy
 
-    ## . . Set up coefficients in X
+    ## . . Set up coefficients in X   (sub = l - 2Aw, diag = 4 + c + 2(Aw+Ae), sup = r - 2Ae)
     lx, cxc, rx = _convection_stencil(CX, scheme)
     subX = lx - 2 * AXw
     diagX = 4 + cxc + 2 * (AXw + AXe)
@@ -116,6 +171,7 @@ def build_adi_coefficients(K, vx, vy, dx, dy, dt, scheme="centered"):
     diagY = 4 + cyc + 2 * (AYs + AYn)
     supY = ry - 2 * AYn
 
+    ## . . Diagnostics shown in the app
     speed = np.hypot(vx, vy)
     h = min(dx, dy)
     courant = float(speed.max() * dt / h)
@@ -134,7 +190,7 @@ def build_adi_coefficients(K, vx, vy, dx, dy, dt, scheme="centered"):
 
 
 def adi_step(U, co, LB, RB, BB, TB):
-    '''Advance U one full time step with Peaceman-Rachford ADI.
+    '''Advance U one full time step dt with Peaceman-Rachford ADI.
     input:
         U  : solution at step n, array (ny, nx); updated in place
         co : ADICoefficients from build_adi_coefficients
@@ -143,28 +199,32 @@ def adi_step(U, co, LB, RB, BB, TB):
     output:
         U  : solution at step n+1
     '''
-    ## . . Enforce boundary condition
+    ## . . Enforce boundary condition (Dirichlet: fixed values on the edges)
     U[:, 0] = LB
     U[:, -1] = RB
     U[0, :] = BB
     U[-1, :] = TB
-    U1 = U.copy()
+    U1 = U.copy()                     # will hold the half-step solution phi*
 
-    ## . . Solve first for update in x direction (explicit in y)
+    ## . . HALF-STEP 1: implicit in x, explicit in y.
+    ## . . Right-hand side for every interior node at once (vectorised over
+    ## . . rows):  -subY*U[j-1] + (8-diagY)*U[j] - supY*U[j+1]
     rhs = (-co.subY * U[:-2, 1:-1]
            + (8 - co.diagY) * U[1:-1, 1:-1]
            - co.supY * U[2:, 1:-1])
-    rhs[:, 0] -= co.subX[:, 0] * U[1:-1, 0]      # left  boundary term
-    rhs[:, -1] -= co.supX[:, -1] * U[1:-1, -1]   # right boundary term
+    rhs[:, 0] -= co.subX[:, 0] * U[1:-1, 0]      # move known left  boundary value to RHS
+    rhs[:, -1] -= co.supX[:, -1] * U[1:-1, -1]   # move known right boundary value to RHS
+    ## . . One tridiagonal system per row (along x), all solved together
     U1[1:-1, 1:-1] = TDMAsolver_batch(co.subX_T, co.diagX_T, co.supX_T,
                                       np.ascontiguousarray(rhs.T)).T
 
-    ## . . Solve second for update in y direction (explicit in x)
+    ## . . HALF-STEP 2: implicit in y, explicit in x (using phi* = U1)
     rhs = (-co.subX * U1[1:-1, :-2]
            + (8 - co.diagX) * U1[1:-1, 1:-1]
            - co.supX * U1[1:-1, 2:])
     rhs[0, :] -= co.subY[0, :] * U1[0, 1:-1]     # bottom boundary term
     rhs[-1, :] -= co.supY[-1, :] * U1[-1, 1:-1]  # top    boundary term
+    ## . . One tridiagonal system per column (along y)
     U[1:-1, 1:-1] = TDMAsolver_batch(co.subY, co.diagY, co.supY, rhs)
 
     return U
@@ -183,7 +243,7 @@ def Solve_2D_Convection_Diffusion_variable_Thomas(U, K, vx, vy, dx, dy, dt,
     output:
         U : heat solution at time step n+1
     depends on:
-        TDMAsolver_batch
+        build_adi_coefficients, adi_step, TDMAsolver_batch
     '''
     if np.ndim(K) == 0 and np.ndim(vx) == 0 and np.ndim(vy) == 0:
         K = np.full(U.shape, float(K))
