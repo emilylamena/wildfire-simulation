@@ -2,42 +2,32 @@
 
 **GPGN 436/536 Final Project, Fall 2026**
 
-**Live app:** `https://<your-username>.github.io/<repo-name>/` *(replace after the first deploy)*
+**Live App:** `https://<emilylamena>.github.io/<wilfire-simulation>/` 
 
-An interactive wildfire spread simulator that runs **entirely in the browser**. The Python
-simulation runs in **Pyodide inside a Web Worker** (no backend server, no local Python), and
-the site is deployed to **GitHub Pages** by **GitHub Actions**.
+An interactive wildfire spread simulator that runs entirely in the browser. The Python simulation runs in Pyodide inside a Web Worker (no backend server, no local Python), and the site is deployed to GitHub Pages by GitHub Actions.
 
-## The geophysical problem
+## The Geophysical Problem
 
-How does a wildfire spread across real terrain? Wind, topographic slope and the fuel type each
-control the speed and shape of the fire front:
+How does a wildfire spread across real terrain? Wind, topographic slope and the fuel type each control the speed and shape of the fire front:
 
-- fires run **downwind** as a fast "head fire" and back slowly into the wind;
-- fires run **uphill** much faster than downhill;
-- fuel type matters: grass burns fast and briefly, timber slowly and long;
-- breaks in the fuel, such as roads, rock, water or cleared firebreaks, can stop the front,
-  unless enough heat crosses them.
+- fires run **downwind** as a fast "head fire" and back slowly into the wind (wind leans the flames forward to preheat new fuel, feeds the fire fresh oxygen, and launches burning embers ahead of the main blaze)
+- fires run **uphill** much faster than downhill (rising heat preheats unburned fuel ahead of the flames and sloped terrain brings flames closer to uphill vegetation)
+- fuel type matters (grass burns fast and briefly, timber slowly and long)
+- breaks in the fuel, such as roads, rock, water or cleared firebreaks, can stop the front, unless enough heat crosses them.
 
-The app lets a user change these controls (wind speed and direction, diffusivity, burn rate,
-terrain, vegetation, ignition) and see the advancing thermal front, the permanently charred
-burned area, and the burned area through time, all with physical units.
+The app lets a user change these controls (wind speed and direction, diffusivity, burn rate, terrain, vegetation, ignition) and see the advancing thermal front, the permanently charred burned area, and the burned area through time, all with physical units.
 
-## Governing equations
+## Governing Equations
 
-Temperature φ(x, y, t) [°C] obeys a **parabolic convection–diffusion PDE**, and fuel
-F(x, y, t) [–] an ODE in every cell:
+Temperature φ(x, y, t) [°C] obeys a **parabolic convection–diffusion PDE**, and fuel F(x, y, t) [–] an ODE in every cell:
 
 $$\frac{\partial \phi}{\partial t} + \mathbf{v}_{\mathrm{eff}}\cdot\nabla\phi = \nabla\cdot(\kappa\nabla\phi) + Q - \lambda(\phi - T_{\mathrm{amb}})$$
 
 $$\frac{\partial F}{\partial t} = -r\quad\text{while }\phi > T_{\mathrm{ign}}\text{ and }F>0,\qquad Q = H\,r$$
 
-- **Convection** v_eff = c_w U ŵ + c_s tan²θ n̂_up: wind plus a Rothermel-type slope term.
-  The slope θ comes from **centered finite differences** of the DEM.
-- **Diffusion** κ = κ₀ κ_veg (1 + b_s tan²θ): effective radiative and turbulent heat transfer
-  ahead of the flames.
-- **Source** Q = H r: heat released while fuel burns. This is the feedback loop: heat
-  spreads, neighbouring cells ignite, and the fuel runs out (F = 0, charred).
+- **Convection** v_eff = c_w U ŵ + c_s tan²θ n̂_up: wind plus a Rothermel-type slope term. The slope θ comes from **centered finite differences** of the DEM.
+- **Diffusion** κ = κ₀ κ_veg (1 + b_s tan²θ): effective radiative and turbulent heat transfer ahead of the flames.
+- **Source** Q = H r: heat released while fuel burns. This is the feedback loop: heat spreads, neighbouring cells ignite, and the fuel runs out (F = 0, charred).
 - **Initial conditions:** φ = T_amb, F = F₀(vegetation), and ignition discs at 900 °C.
 - **Boundary conditions:** Dirichlet φ = T_amb on all four edges.
 
@@ -53,23 +43,15 @@ $$\frac{\partial F}{\partial t} = -r\quad\text{while }\phi > T_{\mathrm{ign}}\te
 | b_s | slope preheating factor on κ | 1.0 | – |
 | Δx, Δt | grid spacing, time step | 11.8, 1 | m, s |
 
-With these defaults, fronts spread at about **0.25 m/s in timber, 0.4 m/s in shrub and
-0.75 m/s in grass** with no wind or slope.
+With these defaults, fronts spread at about **0.25 m/s in timber, 0.4 m/s in shrub and 0.75 m/s in grass** with no wind or slope.
 
 ## Numerical method (adapted from GPGN436 Module 05)
 
-- **Peaceman–Rachford ADI.** Each Δt is split into an x-implicit and a y-implicit half-step,
-  so every grid row or column becomes a **tridiagonal** system, solved with the **Thomas
-  algorithm**. This is Module 05's `Solve_2D_Convection_Diffusion_homogeneous_Thomas`,
-  generalized to cell-varying κ(x,y) and **v**(x,y) with conservative face-averaged κ.
-  Convection is centered (Module 05) by default, with upwind as an option.
-- **Batched Thomas solver.** The same algorithm, vectorized across all grid lines at once.
-  It's about 15× faster, which keeps the app interactive in Pyodide.
-- **Strang splitting:** reaction(Δt/2), then ADI(Δt), then reaction(Δt/2). The reaction step
-  integrates the burning and cooling ODE **exactly**.
+- **Peaceman–Rachford ADI.** Each Δt is split into an x-implicit and a y-implicit half-step, so every grid row or column becomes a **tridiagonal** system, solved with the **Thomas algorithm**. This is Module 05's `Solve_2D_Convection_Diffusion_homogeneous_Thomas`, generalized to cell-varying κ(x,y) and **v**(x,y) with conservative face-averaged κ. Convection is centered (Module 05) by default, with upwind as an option.
+- **Batched Thomas solver.** The same algorithm, vectorized across all grid lines at once. It's about 15× faster, which keeps the app interactive in Pyodide.
+- **Strang splitting:** reaction(Δt/2), then ADI(Δt), then reaction(Δt/2). The reaction step integrates the burning and cooling ODE **exactly**.
 
-See **[docs/solver_walkthrough.md](docs/solver_walkthrough.md)** for a step-by-step
-explanation that follows the code.
+See **[docs/solver_walkthrough.md](docs/solver_walkthrough.md)** for a step-by-step explanation that follows the code.
 
 ## Verification (notebook: [notebooks/verification.ipynb](notebooks/verification.ipynb))
 
@@ -85,10 +67,9 @@ analytical solutions:
 | 5. Module 05 consistency | course solver | identical to 6·10⁻¹⁷ |
 | 6. Full fire model | no analytical solution; grid convergence | front speed converges (order ~1.4); default grid ≈ 10 % slow |
 
-It also discusses the limitations: boundary truncation, the cell-Péclet limit, splitting
-error at ignition, and the model simplifications.
+It also discusses the limitations: boundary truncation, the cell-Péclet limit, splitting error at ignition, and the model simplifications.
 
-## Working example with expected results
+## Working Example with Expected Results
 
 ```bash
 python examples/run_example.py
@@ -103,8 +84,7 @@ checks it automatically:
 | A. Grass, 10 m/s westerly wind, line ignition, 600 s | **109.7 ha** burned; head fire ran **873 m** east, backing fire only **24 m** west |
 | B. Shrub on a 35° ridge, no wind, 1200 s | **26.9 ha** burned; front ran **372 m** uphill (east) and only **18 m** downhill |
 
-In the app, the **Guided scenario** menu loads six ready-made experiments, each with notes
-on what to look for.
+In the app, the **Guided scenario** menu loads six ready-made experiments, each with notes on what to look for.
 
 ## Repository layout
 
@@ -167,11 +147,9 @@ takes 10–30 s.
 
 ## Data sources
 
-- **Elevation:** AWS Terrain Tiles (Terrarium encoding; Mapzen; SRTM, USGS 3DEP, GMTED,
-  ETOPO1). <https://registry.opendata.aws/terrain-tiles/>
-- **Land cover:** Esri / Impact Observatory / Microsoft, Sentinel-2 10 m Land Use/Land Cover
-  (2023), CC BY 4.0. <https://livingatlas.arcgis.com/landcover/>
-- **Map tiles in the location picker:** Esri World Topographic Map.
+- **Elevation:** AWS Terrain Tiles (Terrarium encoding; Mapzen; SRTM, USGS 3DEP, GMTED, ETOPO1). <https://registry.opendata.aws/terrain-tiles/>
+- **Land cover:** Esri / Impact Observatory / Microsoft, Sentinel-2 10 m Land Use/Land Cover (2023), CC BY 4.0. <https://livingatlas.arcgis.com/landcover/>
+- **Map tiles in the location picker:** Esri World Topographic Map
 
 Both datasets are fetched directly by the browser. The chosen coordinates are sent to
 those services.
@@ -193,29 +171,16 @@ those services.
   17, 67–82. (reaction–diffusion fire-spread models)
 - Software: NumPy, Panel, Bokeh, Pyodide, contourpy, Pillow, xyzservices, Matplotlib, Jupyter.
 
-## AI-use statement
+## AI-Use Statement
 
-> *Draft: edit it so it accurately describes your own process before you submit.*
-
-This project was developed with **Claude Code** (Anthropic; Claude Opus 5.5 model) as an AI
-coding agent. I chose the geophysical problem (2-D wildfire spread with fuel feedback), the
-numerical method (Module 05 ADI + Thomas), and the features (wind, slope, vegetation, DEM
-upload and real-location data). I also made the design decisions: realistic default spread
-rates with fast-forward controls, keeping Module 05's centered convection scheme as the
-default, and using real land-cover data.
+This project was developed with **Claude Code** (Anthropic Claude Opus 5.5 model) as an AI coding agent. I chose the geophysical problem (2-D wildfire spread with fuel feedback), the numerical method (Module 05 ADI + Thomas), and the features (wind, slope, vegetation, DEM upload and real-location data). I also made the design decisions: realistic default spread rates with fast-forward controls, keeping Module 05's centered convection scheme as the default, and using real land-cover data.
 
 The AI agent helped by:
 
-- generating and organizing the Python simulation package, the Panel/Pyodide interface,
-  the GitHub Actions workflow and the build script;
-- generalizing the Module 05 ADI solver to variable coefficients and vectorizing the
-  Thomas algorithm;
-- finding browser-accessible elevation and land-cover sources;
-- writing the tests, the verification notebook and the documentation, including the
-  code comments and the solver walkthrough;
-- debugging the browser build and calibrating default parameters against typical
-  wildfire spread rates.
+- generating and organizing the Python simulation package, the Panel/Pyodide interface, the GitHub Actions workflow and the build script
+- generalizing the Module 05 ADI solver to variable coefficients and vectorizing the Thomas algorithm for faster computation
+- finding browser-accessible elevation and land-cover sources
+- writing the tests, the verification notebook and the documentation, including the code comments and the solver walkthrough
+- debugging the browser build and calibrating default parameters against typical wildfire spread rates
 
-I reviewed the code, ran the tests and the verification notebook, checked the results
-against the analytical solutions and the Module 05 code, and I'm responsible for the
-scientific correctness of the submission.
+I reviewed the code, ran the tests and the verification notebook, checked the results against the analytical solutions and the Module 05 code, and I understand that I am responsible for the scientific correctness of the submission.
