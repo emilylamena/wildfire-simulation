@@ -8,10 +8,9 @@ An interactive wildfire spread simulator that runs **entirely in the browser**. 
 simulation runs in **Pyodide inside a Web Worker** (no backend server, no local Python), and
 the site is deployed to **GitHub Pages** by **GitHub Actions**.
 
-## The geophysical problem
+## The Geophysical Problem
 
-How does a wildfire spread across real terrain? Wind, topographic slope and the fuel type each
-control the speed and shape of the fire front:
+How does a wildfire spread across real terrain? Wind, topographic slope and the fuel type each control the speed and shape of the fire front:
 
 - fires run **downwind** as a fast "head fire" and back slowly into the wind;
 - fires run **uphill** much faster than downhill;
@@ -73,20 +72,22 @@ explanation that follows the code.
 
 ## Verification (notebook: [notebooks/verification.ipynb](notebooks/verification.ipynb))
 
-The notebook imports the same `wildfire_sim` code the app uses and compares it with
-analytical solutions:
+The notebook imports the same `wildfire_sim` code the app uses and runs in about 30 s.
 
-| Test | Analytical solution | Result |
-|---|---|---|
-| 1. 2-D diffusion | spreading Gaussian | 2nd order in Δx **and** Δt; rel. L₂ = 2·10⁻³ at Δx = 10 m |
-| 2. Convection–diffusion | translating Gaussian | centered 2nd order, upwind ~1st order; Pe > 2 wiggles shown |
-| 3. Combustion feedback | linear ODE solution | exact to 10⁻¹⁰ °C for Δt = 0.5–20 s |
-| 4. Terrain slope | derivative of an analytic surface | 2nd order interior, 1st order edges |
-| 5. Module 05 consistency | course solver | identical to 6·10⁻¹⁷ |
-| 6. Full fire model | no analytical solution; grid convergence | front speed converges (order ~1.4); default grid ≈ 10 % slow |
+- **Test problem.** A Gaussian hot spot carried by a uniform wind on flat ground with no
+  fuel. It uses the app's default κ = 5 m²/s and a wind advection of (0.5, 0.25) m/s, and
+  exercises diffusion, convection, ADI, the Thomas algorithm and the boundary conditions.
+  Its exact solution is a Gaussian that drifts with the wind and spreads by diffusion.
+- **Results.** The maximum error is 4·10⁻³ at Δx = 10 m, against a peak value of 0.29.
+  The solver is **2nd order in Δx** (p = 1.87 → 2.01) and **2nd order in Δt** (p = 2.00).
+- **Fire step.** A single burning cell is compared with the exact solution of its ODE;
+  `combustion_step` matches it to about 10⁻¹² °C for every Δt.
 
-It also discusses the limitations: boundary truncation, the cell-Péclet limit, splitting
-error at ignition, and the model simplifications.
+The notebook ends with the agreement, the discrepancies (a small phase lag in the centered
+convection term) and the limitations.
+
+Consistency with the course's Module 05 solver (agreement to machine precision) and the
+accuracy of the slope calculation are checked in the pytest suite (`tests/`).
 
 ## Working example with expected results
 

@@ -29,7 +29,7 @@ How it is integrated (EXACTLY, for any dt):
     exact. Because the update is exact it is stable for every dt (an explicit
     Euler step would need lam * dt < 2). The only approximation left is the
     ignition test (phi > T_ign) being checked once per sub-step.
-    The verification notebook (Test 3) checks this against the analytical
+    The verification notebook (section 4) checks this against the analytical
     solution to round-off.
 """
 import numpy as np

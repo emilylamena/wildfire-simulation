@@ -8,3 +8,4 @@ site/
 .pytest_cache/
 .ipynb_checkpoints/
 .claude/settings.local.json
+.virtual_documents/

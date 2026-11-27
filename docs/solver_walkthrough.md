@@ -1,4 +1,4 @@
-# How the wildfire solver works: a step-by-step walkthrough
+# How the Wildfire Solver Works: A Step-by-Step Walkthrough
 
 This document follows the simulation code in `src/wildfire_sim/` from the physics down to the
 lines of the solver. Read it with the source files open. Section numbers follow the order in
@@ -6,7 +6,7 @@ which you might present the code.
 
 ---
 
-## 1. The physical picture
+## 1. The Physical Picture
 
 Each grid cell holds two numbers:
 
@@ -15,12 +15,13 @@ Each grid cell holds two numbers:
 | φ (`phi`) | temperature | °C |
 | F (`F`) | fuel left in the cell (1 = dense timber, 0 = nothing) | – |
 
-A fire front is a **travelling wave** produced by a feedback loop:
+A fire front is a **traveling wave** produced by a feedback loop:
 
 ```
- burning cell ──releases heat Q──► temperature rises
+ burning cell ──► releases heat Q ──► temperature rises
       ▲                                  │
       │                     heat spreads (diffusion + wind/slope convection)
+      │                                  │
       │                                  ▼
  neighbour ignites ◄── neighbour's φ > T_ign ──┘
       │
@@ -32,7 +33,7 @@ heat the fuel releases and how fast it releases it (H, r, F₀).
 
 ---
 
-## 2. The governing equations (`model.py`, module docstring)
+## 2. The Governing Equations (`model.py`, module docstring)
 
 $$\underbrace{\frac{\partial \phi}{\partial t}}_{\text{storage}} + \underbrace{\mathbf{v}_{\text{eff}}\cdot\nabla\phi}_{\text{convection}} = \underbrace{\nabla\cdot(\kappa\nabla\phi)}_{\text{diffusion}} + \underbrace{Q}_{\text{combustion}} - \underbrace{\lambda(\phi - T_{amb})}_{\text{cooling}}$$
 
@@ -95,7 +96,7 @@ usual (φ_{i+1} − 2φ_i + φ_{i−1})/Δx².
 
 **Convection**, centered (Module 05): $v\,\partial\phi/\partial x \approx v(\phi_{i+1}-\phi_{i-1})/(2\Delta x)$.
 
-Both are second-order accurate in Δx; the notebook's Tests 1b and 2 confirm this.
+Both are second-order accurate in Δx; the verification notebook (section 2) confirms this.
 
 ---
 
@@ -121,7 +122,7 @@ $$\underbrace{-(C + 2A_w)}_{\texttt{subX}}\,\phi^*_{i-1} + \underbrace{(4 + 2A_w
 $$\text{RHS}_i = -\texttt{subY}\,\phi^n_{j-1} + (8 - \texttt{diagY})\,\phi^n_j - \texttt{supY}\,\phi^n_{j+1}$$
 
 With constant coefficients this is exactly Module 05's `ax = -(CX+2AX)`, `bx = 4(1+AX)`,
-`cx = (CX-2AX)`. Notebook Test 5 shows the two codes agree to 6·10⁻¹⁷.
+`cx = (CX-2AX)`. `tests/test_solver.py` checks that the two codes agree to machine precision.
 
 **What the code does** (`adi_step`):
 
@@ -138,7 +139,7 @@ With constant coefficients this is exactly Module 05's `ax = -(CX+2AX)`, `bx = 4
 - Each system is tridiagonal, so it costs O(N) to solve instead of O(N³) for a general matrix.
 - PR-ADI is unconditionally stable for diffusion. The notebook runs it at κΔt/Δx² = 2 with no
   problem; explicit FTCS would need κΔt/Δx² ≤ 0.25 in 2-D.
-- It is second-order in time; notebook Test 1c measures order 2.00.
+- It is second-order in time; the notebook (section 3) measures order 2.00.
 
 The coefficients depend only on κ, **v**, Δx, Δt, so `build_adi_coefficients` computes them
 **once** and they are reused every step. They are rebuilt only when a slider changes.
@@ -162,8 +163,8 @@ half-step. That makes it about 15× faster in Python and much faster in Pyodide.
 **Stability of Thomas:** it needs no pivoting if the matrix is diagonally dominant,
 |b| ≥ |a| + |c|. For our coefficients, |a| + |c| = |C + 2A| + |C − 2A| = 4A when |C| ≤ 2A, which
 is less than b = 4 + 4A. **|C| ≤ 2A is the same as the cell Péclet number Pe = |v|Δx/κ ≤ 2.** If
-Pe > 2, an off-diagonal changes sign and the centered scheme produces wiggles (notebook
-Test 2b). That is why the app warns about Pe and offers an upwind option.
+Pe > 2, an off-diagonal changes sign and the centered scheme produces wiggles (see the
+limitations in the notebook). That is why the app warns about Pe and offers an upwind option.
 
 ---
 
@@ -179,7 +180,7 @@ For each cell, independently:
 $$\phi(\Delta t) = T_{amb} + (\phi - T_{amb})e^{-\lambda\Delta t} + \frac{H r}{\lambda}\left(1-e^{-\lambda\tau}\right)e^{-\lambda(\Delta t-\tau)}$$
 
 Because this is the exact solution, the step is stable for any Δt and matches the analytical
-solution to round-off (notebook Test 3). Linear consumption (dF/dt = −r rather than −rF)
+solution to round-off (notebook section 4). Linear consumption (dF/dt = −r rather than −rF)
 makes F reach **exactly zero** after F₀/r seconds. That produces the permanent charred mask,
 and the heat released per cell is exactly H·F₀.
 
@@ -190,8 +191,8 @@ and the heat released per cell is exactly H·F₀.
 $$\frac{\partial z}{\partial x}\Big|_i \approx \frac{z_{i+1}-z_{i-1}}{2\Delta x}\ \text{(interior, 2nd order)},\qquad \frac{z_1 - z_0}{\Delta x}\ \text{(edges, 1st order)}$$
 
 Then tan θ = |∇z| and n̂_up = ∇z/|∇z|. tan²θ is capped at 1.5 (about 51°) so that cliffs in
-real DEMs can't produce extreme velocities. Notebook Test 4 confirms 2nd order in the interior
-and 1st order on the edges.
+real DEMs can't produce extreme velocities. `tests/test_model.py` checks it
+is exact for a planar surface.
 
 ---
 
@@ -216,15 +217,16 @@ FireModel.step()
   implicit solve reduces to cheap tridiagonal solves. FTCS would need κΔt/Δx² ≤ 1/4, which is
   Δt ≤ 7 s at Δx = 11.8 m, κ = 5 m²/s, and it gets worse wherever slope raises κ.
 - **What's the order of accuracy?** It's 2nd order in space and time for the transport
-  (measured 2.00 in both). The reaction step is exact. The full coupled front converges at
-  about order 1.4, because the ignition threshold is a sharp on/off switch.
+  (measured about 2.00 in both). The reaction step is exact. The full fire front is less
+  accurate than that, because the ignition threshold is a sharp on/off switch only a few cells wide.
 - **What happens if Pe > 2?** The centered scheme oscillates (over- and undershoots). The app
   warns, and upwind removes the oscillations but adds numerical diffusion ≈ |v|Δx/2.
 - **How are the boundaries handled?** Dirichlet φ = T_amb. The known boundary values are moved
   to the right-hand side of the first and last equation of each tridiagonal system.
-- **What is the analytical verification?** The Gaussian heat kernel (diffusion), the translating
-  Gaussian (convection–diffusion), and the burning-cell ODE (combustion). Errors and
-  convergence orders are in the notebook.
+- **What is the analytical verification?** A Gaussian hot spot drifting with a uniform wind
+  while diffusing; the exact solution is a translating, spreading Gaussian. It tests every term
+  of the transport solver. A second check compares one burning cell with the exact solution of
+  its ODE. Errors and convergence orders are in the notebook.
 - **Why is κ so large?** It is an effective diffusivity for radiative and turbulent heat
   transfer at the scale of the front, not the molecular value. It was calibrated so spread
   rates match typical observations (0.25–0.75 m/s with no wind).
