@@ -1,18 +1,17 @@
-# Standalone simulation, tests, verification notebook and site build.
-#   python -m venv .venv && .venv/Scripts/activate   (Windows; source .venv/bin/activate elsewhere)
-#   pip install -r requirements.txt && pip install -e .
-#
-# Simulation core (src/wildfire_sim) only needs numpy (+ pillow for real-location data).
-numpy>=1.26
-pillow>=10
-# Web app (app.py) and the Pyodide site build. The browser build loads these
-# exact Panel/Bokeh versions from cdn.holoviz.org, so keep them pinned.
-panel==1.9.4
-bokeh==3.9.2
-contourpy
-xyzservices
-# Verification notebook + tests
-matplotlib>=3.8
-jupyter
-nbconvert
-pytest
+# Everything needed to run the simulation, app, tests, notebooks and site build:
+#   python -m venv .venv
+#   .venv/Scripts/activate            (Windows; on macOS/Linux: source .venv/bin/activate)
+#   pip install -r requirements.txt
+#   pip install -e .
+
+numpy>=1.26                     # the simulation itself
+pillow>=10                      # reading downloaded elevation / land-cover images
+panel==1.9.4                    # the app; pinned because the browser loads exactly this version
+bokeh==3.9.2                    # plots in the app; same reason
+panel-material-ui==0.16.7       # 0.17+ needs Panel 1.10 / Bokeh 3.10
+contourpy                       # contour lines in Bokeh
+xyzservices                     # map tiles on the location map
+matplotlib>=3.8                 # notebooks and the example figure
+jupyter                         # notebooks
+nbconvert                       # running notebooks from the command line
+pytest                          # tests

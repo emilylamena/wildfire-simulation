@@ -1,239 +1,195 @@
 # How the Wildfire Solver Works: A Step-by-Step Walkthrough
 
-This document follows the simulation code in `src/wildfire_sim/` from the physics down to the
-lines of the solver. Read it with the source files open. Section numbers follow the order in
-which you might present the code.
+This document goes through the simulation code in the order you'd present it. For runnable,
+plotted demos of the fire terms (fuel, heat source, cooling, wind, slope, fuel types), see
+`notebooks/how_the_fire_model_works.ipynb`. There are three
+files to know:
+
+| File | What it contains | Course connection |
+|---|---|---|
+| `src/wildfire_sim/fire_model.py` | PDE, coefficients, initial / boundary conditions, time loop | the geophysical model |
+| `src/wildfire_sim/solver.py` | Thomas algorithm + ADI | **Module 05** (parabolic PDEs) |
+| `src/wildfire_sim/landscape.py` | terrain slope (centered differences) and vegetation | finite differences |
 
 ---
 
 ## 1. The Physical Picture
 
-Each grid cell holds two numbers:
-
-| variable | meaning | units |
-|---|---|---|
-| φ (`phi`) | temperature | °C |
-| F (`F`) | fuel left in the cell (1 = dense timber, 0 = nothing) | – |
-
-A fire front is a **traveling wave** produced by a feedback loop:
+Each grid cell holds two numbers: the temperature φ (`phi`, °C) and the fuel left F (`F`, from
+1 = dense timber down to 0 = nothing). A fire front is a traveling wave made by a feedback loop:
 
 ```
  burning cell ──► releases heat Q ──► temperature rises
-      ▲                                  │
+      ▲                                        │
       │                     heat spreads (diffusion + wind/slope convection)
-      │                                  │
-      │                                  ▼
+      │                                        ▼
  neighbour ignites ◄── neighbour's φ > T_ign ──┘
       │
       └── fuel runs out (F = 0) ──► cell stops burning, cools, stays charred
 ```
 
-The front's speed depends on how fast heat moves ahead of it (κ, **v**) compared with how much
-heat the fuel releases and how fast it releases it (H, r, F₀).
+---
+
+## 2. The Governing Equations (`fire_model.py`, top of the file)
+
+$$\underbrace{\frac{\partial \phi}{\partial t}}_{\text{change}} + \underbrace{\mathbf{v}\cdot\nabla\phi}_{\text{convection}} = \underbrace{\nabla\cdot(\kappa\nabla\phi)}_{\text{diffusion}} + \underbrace{Q}_{\text{burning}} - \underbrace{\lambda(\phi - T_{amb})}_{\text{cooling}}$$
+
+$$\frac{\partial F}{\partial t} = -r \ \ \text{while } \phi > T_{ign} \text{ and } F > 0, \qquad Q = H r$$
+
+It is a parabolic (convection–diffusion) PDE, the type covered in Module 05.
+
+The coefficients vary in space, and are built in `FireModel.update_fields()`:
+
+| Coefficient | Formula | Physical meaning |
+|---|---|---|
+| **v** [m/s] | c_w · U · wind_mult · (wind direction) + c_s · tan²θ · (uphill direction) | wind pushes heat downwind; slope pushes it uphill |
+| κ [m²/s] | κ₀ · κ_mult · (1 + b_s tan²θ) | radiation and turbulence preheat fuel ahead of the flames |
+| r [1/s] | r₀ · rate_mult | how fast the fuel is consumed |
+
+The `_mult` factors come from the vegetation class of each cell (table in `landscape.py`).
+
+- **Initial conditions** (`reset`, `ignite`): φ = T_amb = 20 °C everywhere, ignition discs at
+  900 °C, and F = F₀ from the vegetation.
+- **Boundary conditions** (`step` → `adi_step`): φ = T_amb on all four edges (Dirichlet).
 
 ---
 
-## 2. The Governing Equations (`model.py`, module docstring)
+## 3. One Time Step (`FireModel.step`)
 
-$$\underbrace{\frac{\partial \phi}{\partial t}}_{\text{storage}} + \underbrace{\mathbf{v}_{\text{eff}}\cdot\nabla\phi}_{\text{convection}} = \underbrace{\nabla\cdot(\kappa\nabla\phi)}_{\text{diffusion}} + \underbrace{Q}_{\text{combustion}} - \underbrace{\lambda(\phi - T_{amb})}_{\text{cooling}}$$
-
-$$\frac{\partial F}{\partial t} = -r \ \ \text{if } \phi > T_{ign} \text{ and } F > 0, \qquad Q = H r$$
-
-- **Type of PDE:** parabolic (convection–diffusion). This is the class covered in Module 05.
-- **Convection** (units m/s · °C/m = °C/s) carries heat downwind and uphill. Its coefficient is
-  built in `FireModel.update_fields()`:
-  - wind: `uw * (wx, wy)` with `uw = c_w * U * wind_mult(veg)`. The direction slider gives
-    where the wind comes **from**, so the vector points toward dir + 180°: (−sin θ, −cos θ).
-  - slope: `vs * (nx_up, ny_up)` with `vs = c_s * tan²θ`. The unit vector n̂ points uphill
-    and equals ∇z/|∇z|.
-- **Diffusion** (m²/s · °C/m² = °C/s): `K = kappa_0 * kappa_mult(veg) * (1 + b_s tan²θ)`.
-  It represents radiation and turbulent mixing that preheat fuel ahead of the flames, so it is
-  an *effective* value of several m²/s, far larger than the molecular diffusivity of air
-  (~2·10⁻⁵ m²/s).
-- **Source** Q = H r (°C/s) acts only while the cell is burning.
-- **Cooling** λ(φ − T_amb): heat loss to the air above the fuel bed.
-
-**Initial conditions** (`FireModel.reset`, `FireModel.ignite`): φ = T_amb = 20 °C everywhere,
-then ignition discs at 900 °C. F = F₀ from the vegetation class table.
-
-**Boundary conditions** (`FireModel.step` → `adi_step(..., Tb, Tb, Tb, Tb)`): Dirichlet φ = T_amb
-on all four edges. Heat that reaches the edge is removed, like an open far field.
-
----
-
-## 3. Splitting the problem (`FireModel.step`)
-
-The equation mixes two very different processes:
-
-1. **transport** (convection + diffusion): a PDE coupling neighbouring cells, smooth;
-2. **reaction** (fuel burning, heat release, cooling): an ODE in each cell, with an on/off switch.
-
-**Strang operator splitting** solves them one after another inside each time step:
+The equation has two different parts, so each step solves them one after another (**Strang
+splitting**):
 
 ```python
-combustion_step(..., 0.5 * dt)       # reaction, half step
-adi_step(phi, coeffs, Tb, Tb, Tb, Tb) # transport, full step  (ADI + Thomas)
-combustion_step(..., 0.5 * dt)       # reaction, half step
+combustion_step(..., dt/2)        # 1. burning + cooling, cell by cell
+adi_step(phi, coeffs, ...)        # 2. convection + diffusion (ADI + Thomas)
+combustion_step(..., dt/2)        # 3. burning + cooling again
 ```
 
-The symmetric half / full / half ordering is second-order accurate for smooth problems.
-Each sub-problem then gets the best method: an implicit, unconditionally stable solver for
-transport, and an exact per-cell formula for the reaction.
+Splitting the step symmetrically (half, full, half) keeps it second-order accurate in time.
 
 ---
 
-## 4. Discretizing space (`adi.py`)
+## 4. Finite Differences (`solver.py`, `build_adi_coefficients`)
 
-The grid has nodes x_i = i Δx and y_j = j Δy. Arrays are stored as `U[j, i]` (row = y), so
-`imshow(..., origin='lower')` draws x horizontally.
+The grid has spacing Δx, Δy, and arrays are stored as `U[iy, ix]`.
 
-**Diffusion** in conservative form, with κ evaluated on the cell faces:
+- **Diffusion:** $\dfrac{\kappa_e(\phi_{i+1}-\phi_i) - \kappa_w(\phi_i-\phi_{i-1})}{\Delta x^2}$,
+  where κ_e and κ_w are κ averaged onto the east and west cell faces. With constant κ this is
+  the usual $\kappa(\phi_{i+1} - 2\phi_i + \phi_{i-1})/\Delta x^2$.
+- **Convection:** $v\,\dfrac{\phi_{i+1}-\phi_{i-1}}{2\Delta x}$, centered as in Module 05.
 
-$$\frac{\partial}{\partial x}\left(\kappa\frac{\partial\phi}{\partial x}\right) \approx \frac{\kappa_e(\phi_{i+1}-\phi_i) - \kappa_w(\phi_i-\phi_{i-1})}{\Delta x^2},\qquad \kappa_e = \tfrac{\kappa_i+\kappa_{i+1}}{2},\ \kappa_w = \tfrac{\kappa_i+\kappa_{i-1}}{2}$$
+Two dimensionless numbers appear, exactly as in Module 05:
 
-(code: `Kw`, `Ke`, `Ks`, `Kn` in `build_adi_coefficients`). With constant κ this reduces to the
-usual (φ_{i+1} − 2φ_i + φ_{i−1})/Δx².
-
-**Convection**, centered (Module 05): $v\,\partial\phi/\partial x \approx v(\phi_{i+1}-\phi_{i-1})/(2\Delta x)$.
-
-Both are second-order accurate in Δx; the verification notebook (section 2) confirms this.
+$$A = \frac{\kappa\,\Delta t}{\Delta x^2} \ \ \text{(diffusion number)}, \qquad C = \frac{v\,\Delta t}{\Delta x} \ \ \text{(Courant number)}$$
 
 ---
 
-## 5. Discretizing time: Peaceman–Rachford ADI (`adi.py`)
+## 5. ADI: Turning 2-D Into Many 1-D Problems (`solver.py`, `adi_step`)
 
-Write the right-hand side as $L_x\phi + L_y\phi$, where $L_x$ contains all x-derivatives and
-$L_y$ all y-derivatives. A fully implicit 2-D step would need one huge sparse solve. ADI
-instead splits Δt into two half-steps, each implicit in **one** direction:
+A fully implicit 2-D step would need one huge matrix solve. **Peaceman–Rachford ADI** splits each
+step into two half-steps, each implicit in only one direction:
 
-$$\frac{\phi^* - \phi^n}{\Delta t/2} = L_x\phi^* + L_y\phi^n \qquad\text{(x implicit, y explicit)}$$
+| Half-step | Implicit in | Explicit in | Result |
+|---|---|---|---|
+| 1 | x | y | one tridiagonal system per grid **row** |
+| 2 | y | x | one tridiagonal system per grid **column** |
 
-$$\frac{\phi^{n+1} - \phi^*}{\Delta t/2} = L_x\phi^* + L_y\phi^{n+1} \qquad\text{(y implicit, x explicit)}$$
+Multiplying half-step 1 by 4 (Module 05's convention), each row gives, for every interior node i,
 
-**From the equation to a tridiagonal system.** Multiply the first half-step by 4 (Module 05's
-convention) and insert the finite differences. Using the dimensionless numbers
+$$\underbrace{-(C + 2A_w)}_{\texttt{subX}}\,\phi_{i-1} + \underbrace{(4 + 2A_w + 2A_e)}_{\texttt{diagX}}\,\phi_i + \underbrace{(C - 2A_e)}_{\texttt{supX}}\,\phi_{i+1} = \text{RHS}_i$$
 
-$$A = \frac{\kappa\Delta t}{\Delta x^2}\ \text{(diffusion number)},\qquad C = \frac{v\Delta t}{\Delta x}\ \text{(Courant number)}$$
+With constant κ this is Module 05's `-(CX+2AX)`, `4(1+AX)`, `(CX-2AX)`. The right-hand side
+holds the y-terms of the current solution, `-subY·φ[j-1] + (8 − diagY)·φ[j] − supY·φ[j+1]`.
 
-the unknowns φ\* in row j satisfy
+**What `adi_step` does, line by line:**
 
-$$\underbrace{-(C + 2A_w)}_{\texttt{subX}}\,\phi^*_{i-1} + \underbrace{(4 + 2A_w + 2A_e)}_{\texttt{diagX}}\,\phi^*_i + \underbrace{(C - 2A_e)}_{\texttt{supX}}\,\phi^*_{i+1} = \text{RHS}_i$$
+1. Set the edge values (Dirichlet boundary condition).
+2. Build the right-hand side for all interior nodes at once.
+3. Move the known edge values to the right-hand side of the first and last equation of each row.
+4. Solve every row with `TDMAsolver_batch`.
+5. Repeat steps 2–4 with x and y swapped, solving every column.
 
-$$\text{RHS}_i = -\texttt{subY}\,\phi^n_{j-1} + (8 - \texttt{diagY})\,\phi^n_j - \texttt{supY}\,\phi^n_{j+1}$$
+**Why ADI:**
 
-With constant coefficients this is exactly Module 05's `ax = -(CX+2AX)`, `bx = 4(1+AX)`,
-`cx = (CX-2AX)`. `tests/test_solver.py` checks that the two codes agree to machine precision.
+- It's **unconditionally stable** for diffusion. Explicit FTCS would need κΔt/Δx² ≤ ¼, which
+  is Δt ≤ 7 s at the app's defaults.
+- It's **second order** in space and time; the notebook measures 2.0 for both.
+- Each system is tridiagonal, so it costs O(N) to solve.
 
-**What the code does** (`adi_step`):
-
-1. Set the boundary values (Dirichlet).
-2. **Half-step 1:** build the RHS for every interior node at once from the y-neighbours. Move
-   the known left and right boundary values to the RHS
-   (`rhs[:, 0] -= subX[:, 0] * U[1:-1, 0]`). Then solve **one tridiagonal system per row**,
-   all rows together, with `TDMAsolver_batch`.
-3. **Half-step 2:** the same, with the roles of x and y swapped: the RHS comes from the
-   x-neighbours of φ\*, and there is one system per column.
-
-**Why it is efficient and stable**
-
-- Each system is tridiagonal, so it costs O(N) to solve instead of O(N³) for a general matrix.
-- PR-ADI is unconditionally stable for diffusion. The notebook runs it at κΔt/Δx² = 2 with no
-  problem; explicit FTCS would need κΔt/Δx² ≤ 0.25 in 2-D.
-- It is second-order in time; the notebook (section 3) measures order 2.00.
-
-The coefficients depend only on κ, **v**, Δx, Δt, so `build_adi_coefficients` computes them
-**once** and they are reused every step. They are rebuilt only when a slider changes.
+The coefficients depend only on κ, **v**, Δx and Δt, so they're built once and reused every
+step. They're rebuilt only when a slider changes.
 
 ---
 
-## 6. The Thomas algorithm (`thomas.py`)
+## 6. The Thomas Algorithm (`solver.py`, `TDMAsolver`)
 
-The system a_i x_{i−1} + b_i x_i + c_i x_{i+1} = d_i is solved by Gaussian elimination
-specialised to three diagonals:
+This solves $a_i x_{i-1} + b_i x_i + c_i x_{i+1} = d_i$ in two sweeps:
 
-1. **Forward sweep:** for i = 1 … N−1, with m = a_i / b_{i−1}, update
-   b_i ← b_i − m c_{i−1} and d_i ← d_i − m d_{i−1}. The sub-diagonal is now eliminated.
-2. **Back substitution:** x_{N−1} = d_{N−1}/b_{N−1}, then x_i = (d_i − c_i x_{i+1}) / b_i going
-   back up.
+1. **Forward sweep:** for i = 1 … N−1, with m = a_i / b_{i−1}, update b_i ← b_i − m c_{i−1} and
+   d_i ← d_i − m d_{i−1}. This removes the lower diagonal.
+2. **Back substitution:** x_{N−1} = d_{N−1}/b_{N−1}, then x_i = (d_i − c_i x_{i+1}) / b_i going up.
 
-`TDMAsolver` is the Module 05 version (one system). `TDMAsolver_batch` performs exactly the
-same steps, but each line operates on a whole row of M systems at once, the grid lines of one
-half-step. That makes it about 15× faster in Python and much faster in Pyodide.
+`TDMAsolver` is copied from Module 05. `TDMAsolver_batch` runs the same two sweeps on all rows
+(or all columns) at once with NumPy, which is about 15× faster.
 
-**Stability of Thomas:** it needs no pivoting if the matrix is diagonally dominant,
-|b| ≥ |a| + |c|. For our coefficients, |a| + |c| = |C + 2A| + |C − 2A| = 4A when |C| ≤ 2A, which
-is less than b = 4 + 4A. **|C| ≤ 2A is the same as the cell Péclet number Pe = |v|Δx/κ ≤ 2.** If
-Pe > 2, an off-diagonal changes sign and the centered scheme produces wiggles (see the
-limitations in the notebook). That is why the app warns about Pe and offers an upwind option.
+**When it can go wrong:** Thomas needs the diagonal to dominate, |b| ≥ |a| + |c|. For these
+coefficients that holds when |C| ≤ 2A, which is the same as a **cell Péclet number**
+|v|Δx/κ ≤ 2. Above 2 the centered scheme produces small wiggles. That's why the app warns
+and offers an upwind option.
 
 ---
 
-## 7. The combustion step (`combustion.py`)
+## 7. Burning and Cooling (`fire_model.py`, `combustion_step`)
 
 For each cell, independently:
 
-1. `burning = (phi > T_ign) & (F > 0)` is the ignition test.
-2. The fuel burned is `dF = min(F, r*dt)`, and the burn lasts `tau = dF / r` inside this sub-step.
-3. The exact solution of dφ/dt = H r − λ(φ − T_amb) for 0 < t < τ, followed by pure cooling
-   until Δt, is
+1. A cell burns if `phi > T_ign` and `F > 0`.
+2. It burns `dF = min(F, r·dt)` of fuel, lasting `tau = dF/r` seconds.
+3. Temperature uses the **exact** solution of dφ/dt = Hr − λ(φ − T_amb) for 0 < t < τ, followed
+   by cooling only:
 
 $$\phi(\Delta t) = T_{amb} + (\phi - T_{amb})e^{-\lambda\Delta t} + \frac{H r}{\lambda}\left(1-e^{-\lambda\tau}\right)e^{-\lambda(\Delta t-\tau)}$$
 
-Because this is the exact solution, the step is stable for any Δt and matches the analytical
-solution to round-off (notebook section 4). Linear consumption (dF/dt = −r rather than −rF)
-makes F reach **exactly zero** after F₀/r seconds. That produces the permanent charred mask,
-and the heat released per cell is exactly H·F₀.
+Because the formula is exact, the step is stable and accurate for any Δt (verification notebook, section 5).
+Fuel decreases linearly, so it reaches **exactly zero** after F₀/r seconds. That produces the
+permanent charred area.
 
 ---
 
-## 8. Terrain slope (`terrain.py: terrain_gradient`)
+## 8. Terrain Slope (`landscape.py`, `terrain_gradient`)
 
-$$\frac{\partial z}{\partial x}\Big|_i \approx \frac{z_{i+1}-z_{i-1}}{2\Delta x}\ \text{(interior, 2nd order)},\qquad \frac{z_1 - z_0}{\Delta x}\ \text{(edges, 1st order)}$$
+$$\frac{\partial z}{\partial x}\Big|_i \approx \frac{z_{i+1}-z_{i-1}}{2\Delta x}\ \text{(centered, interior)}, \qquad \frac{z_1 - z_0}{\Delta x}\ \text{(one-sided, edges)}$$
 
-Then tan θ = |∇z| and n̂_up = ∇z/|∇z|. tan²θ is capped at 1.5 (about 51°) so that cliffs in
-real DEMs can't produce extreme velocities. `tests/test_model.py` checks it
-is exact for a planar surface.
+tan θ = |∇z| gives the slope angle, and ∇z/|∇z| gives the uphill direction used in **v**.
 
 ---
 
-## 9. One time step, end to end
+## 9. Verification (`notebooks/verification.ipynb`)
 
-```
-FireModel.step()
- ├─ combustion_step(dt/2)     cells above T_ign burn fuel, gain heat, everything cools
- ├─ adi_step(dt)
- │    ├─ boundaries ← T_amb
- │    ├─ half-step 1: RHS from y-neighbours → TDMAsolver_batch along x (one system per row)
- │    └─ half-step 2: RHS from x-neighbours → TDMAsolver_batch along y (one system per column)
- ├─ combustion_step(dt/2)
- └─ t += dt; record burned area = (# cells with F0 > 0 and F = 0) × Δx Δy   [m²]
-```
+- **Main test:** a Gaussian hot spot carried by a uniform wind while it diffuses. The exact
+  answer is a Gaussian that drifts and spreads, and the error falls as Δx² and Δt² (order 2.0).
+- **Fire test:** one burning cell against the exact solution of its ODE, matching to 10⁻¹² °C.
+- **Tests folder:** `tests/` also checks that the solver matches Module 05 exactly for
+  constant coefficients.
 
 ---
 
-## 10. Likely questions, and short answers
+## 10. Likely Questions, and Short Answers
 
-- **Why ADI instead of explicit FTCS?** ADI is stable for any Δt (diffusion), and the 2-D
-  implicit solve reduces to cheap tridiagonal solves. FTCS would need κΔt/Δx² ≤ 1/4, which is
-  Δt ≤ 7 s at Δx = 11.8 m, κ = 5 m²/s, and it gets worse wherever slope raises κ.
-- **What's the order of accuracy?** It's 2nd order in space and time for the transport
-  (measured about 2.00 in both). The reaction step is exact. The full fire front is less
-  accurate than that, because the ignition threshold is a sharp on/off switch only a few cells wide.
-- **What happens if Pe > 2?** The centered scheme oscillates (over- and undershoots). The app
-  warns, and upwind removes the oscillations but adds numerical diffusion ≈ |v|Δx/2.
-- **How are the boundaries handled?** Dirichlet φ = T_amb. The known boundary values are moved
-  to the right-hand side of the first and last equation of each tridiagonal system.
-- **What is the analytical verification?** A Gaussian hot spot drifting with a uniform wind
-  while diffusing; the exact solution is a translating, spreading Gaussian. It tests every term
-  of the transport solver. A second check compares one burning cell with the exact solution of
-  its ODE. Errors and convergence orders are in the notebook.
-- **Why is κ so large?** It is an effective diffusivity for radiative and turbulent heat
-  transfer at the scale of the front, not the molecular value. It was calibrated so spread
-  rates match typical observations (0.25–0.75 m/s with no wind).
-- **What does the model leave out?** Spotting by embers, fuel moisture, fire–atmosphere
-  coupling (the fire changing the wind), 3-D flame geometry, and terrain-steered winds. Wind
-  is pure advection of heat. Results are qualitative, not operational fire-behaviour
-  predictions.
-- **What changed from Module 05?** Coefficients vary per cell (κ and **v** are arrays, with
-  face-averaged κ), the Thomas solver is batched, the index convention is U[iy, ix], an upwind
-  option was added, and a combustion source is coupled in by Strang splitting.
+- **Why ADI instead of explicit FTCS?** It's stable for any Δt, and each 2-D step becomes cheap
+  tridiagonal solves. FTCS would need Δt ≤ 7 s here, and less wherever slope raises κ.
+- **What's the order of accuracy?** Second order in space and time (measured 2.0). The burning
+  step is exact. The full fire front is less accurate, because ignition is a sharp on/off switch
+  only a few cells wide.
+- **What happens if Pe > 2?** The centered convection term oscillates. Upwind removes the
+  oscillations but smears the front with numerical diffusion of about |v|Δx/2.
+- **How are the boundaries handled?** φ = T_amb is fixed on the edges, and those known values
+  are moved to the right-hand side of each tridiagonal system.
+- **Why is κ so large (5 m²/s)?** It's an *effective* diffusivity for radiation and turbulence at
+  the scale of the fire front, calibrated so spread rates are realistic (0.25–0.75 m/s with no
+  wind). It isn't the molecular value.
+- **What's left out?** Ember spotting, fuel moisture, the fire changing the wind, 3-D flame
+  shape, and terrain-steered wind. The results are qualitative, not operational forecasts.
+- **What changed from Module 05?** κ and **v** vary per cell (with face-averaged κ), Thomas is
+  batched, arrays are indexed `U[iy, ix]`, there's an upwind option, and combustion is added by
+  splitting.

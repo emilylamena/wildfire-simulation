@@ -1,222 +1,200 @@
 # 2-D Wildfire Propagation: ADI Convection–Diffusion with Fuel Feedback
 
-**GPGN 436/536 Final Project, Fall 2026**
+GPGN 436/536 Final Project, Fall 2026
 
-**Live app:** `https://<your-username>.github.io/<repo-name>/` *(replace after the first deploy)*
+**Live app:** `https://<your-username>.github.io/<repo-name>/` (replace after the first deploy)
 
-An interactive wildfire spread simulator that runs **entirely in the browser**. The Python
-simulation runs in **Pyodide inside a Web Worker** (no backend server, no local Python), and
-the site is deployed to **GitHub Pages** by **GitHub Actions**.
+A wildfire spread simulator that runs entirely in the browser. The Python code runs in Pyodide
+inside a Web Worker, so there's no server, and GitHub Actions publishes it to GitHub Pages.
 
-## The Geophysical Problem
+## The problem
 
-How does a wildfire spread across real terrain? Wind, topographic slope and the fuel type each control the speed and shape of the fire front:
+How do wind, slope and fuel type control how fast a wildfire spreads and what shape it takes?
 
-- fires run **downwind** as a fast "head fire" and back slowly into the wind;
-- fires run **uphill** much faster than downhill;
-- fuel type matters: grass burns fast and briefly, timber slowly and long;
-- breaks in the fuel, such as roads, rock, water or cleared firebreaks, can stop the front,
-  unless enough heat crosses them.
+- Fires run downwind as a fast head fire and back slowly into the wind.
+- Fires run uphill much faster than downhill.
+- Grass burns fast and briefly; timber burns slowly and for a long time.
+- Gaps in fuel (roads, rock, water) stop a fire unless enough heat gets across them.
 
-The app lets a user change these controls (wind speed and direction, diffusivity, burn rate,
-terrain, vegetation, ignition) and see the advancing thermal front, the permanently charred
-burned area, and the burned area through time, all with physical units.
+In the app you can change the wind, diffusivity, burn rate, terrain, vegetation and ignition, and
+watch the temperature, the charred area and the burned area over time, all in physical units.
 
-## Governing equations
+## Where the course material is
 
-Temperature φ(x, y, t) [°C] obeys a **parabolic convection–diffusion PDE**, and fuel
-F(x, y, t) [–] an ODE in every cell:
+| Course topic | File | Function |
+|---|---|---|
+| Parabolic PDE (convection–diffusion) with a source term | `src/wildfire_sim/fire_model.py` | docstring at the top, `update_fields` |
+| Initial and boundary conditions | `src/wildfire_sim/fire_model.py` | `reset`, `ignite`, `step` |
+| Finite differences (A and C numbers) | `src/wildfire_sim/solver.py` | `build_adi_coefficients` |
+| ADI time stepping (Module 05) | `src/wildfire_sim/solver.py` | `adi_step` |
+| Thomas algorithm (Module 05) | `src/wildfire_sim/solver.py` | `TDMAsolver`, `TDMAsolver_batch` |
+| Centered differences for slope | `src/wildfire_sim/landscape.py` | `terrain_gradient` |
+| Verification against exact solutions | `notebooks/verification.ipynb` | |
+| The fire terms (fuel, heat source, cooling, wind, slope), one at a time | `notebooks/how_the_fire_model_works.ipynb` | |
 
-$$\frac{\partial \phi}{\partial t} + \mathbf{v}_{\mathrm{eff}}\cdot\nabla\phi = \nabla\cdot(\kappa\nabla\phi) + Q - \lambda(\phi - T_{\mathrm{amb}})$$
+[docs/solver_walkthrough.md](docs/solver_walkthrough.md) goes through the PDE and the solver step by step.
 
-$$\frac{\partial F}{\partial t} = -r\quad\text{while }\phi > T_{\mathrm{ign}}\text{ and }F>0,\qquad Q = H\,r$$
+## Equations
 
-- **Convection** v_eff = c_w U ŵ + c_s tan²θ n̂_up: wind plus a Rothermel-type slope term.
-  The slope θ comes from **centered finite differences** of the DEM.
-- **Diffusion** κ = κ₀ κ_veg (1 + b_s tan²θ): effective radiative and turbulent heat transfer
-  ahead of the flames.
-- **Source** Q = H r: heat released while fuel burns. This is the feedback loop: heat
-  spreads, neighbouring cells ignite, and the fuel runs out (F = 0, charred).
-- **Initial conditions:** φ = T_amb, F = F₀(vegetation), and ignition discs at 900 °C.
-- **Boundary conditions:** Dirichlet φ = T_amb on all four edges.
+$$\frac{\partial \phi}{\partial t} + \mathbf{v}\cdot\nabla\phi = \nabla\cdot(\kappa\nabla\phi) + Q - \lambda(\phi - T_{\mathrm{amb}}), \qquad \frac{\partial F}{\partial t} = -r \ \text{ while } \phi > T_{\mathrm{ign}},\ F>0, \qquad Q = H\,r$$
+
+φ is temperature [°C] and F is the fuel left [–]. Burning fuel releases heat Q, the heat spreads
+by diffusion and is pushed by wind and slope, and the neighbouring cells ignite. Once F = 0 a cell
+is charred.
 
 | Symbol | Meaning | Default | Units |
 |---|---|---|---|
-| κ₀ | effective thermal diffusivity | 5 | m²/s |
-| r₀ | fuel burn rate (fraction of a full load per second) | 0.005 | 1/s |
-| H | heat yield (temperature rise per unit fuel) | 3000 | °C |
+| κ₀ | base diffusivity | 5 | m²/s |
+| r₀ | burn rate | 0.005 | 1/s |
+| H | heat yield (temperature rise per unit of fuel) | 3000 | °C |
 | T_ign | ignition temperature | 300 | °C |
-| λ | Newtonian cooling rate | 0.004 | 1/s |
-| c_w | wind coupling (front advection per unit wind speed) | 0.04 | – |
-| c_s | slope advection at tan θ = 1 | 0.6 | m/s |
-| b_s | slope preheating factor on κ | 1.0 | – |
+| λ | cooling rate | 0.004 | 1/s |
+| c_w | wind coupling, v_wind = c_w·U | 0.04 | – |
+| c_s | slope coupling, v_slope = c_s·tan²θ uphill | 0.6 | m/s |
 | Δx, Δt | grid spacing, time step | 11.8, 1 | m, s |
 
-With these defaults, fronts spread at about **0.25 m/s in timber, 0.4 m/s in shrub and
-0.75 m/s in grass** with no wind or slope.
+- **Initial conditions:** φ = 20 °C everywhere, ignition discs at 900 °C, F = F₀ from the vegetation.
+- **Boundary conditions:** φ = 20 °C on all four edges (Dirichlet).
+- With no wind or slope, fronts move about 0.25 m/s in timber, 0.4 m/s in shrub and 0.75 m/s in grass.
 
-## Numerical method (adapted from GPGN436 Module 05)
+## Numerical method (Module 05)
 
-- **Peaceman–Rachford ADI.** Each Δt is split into an x-implicit and a y-implicit half-step,
-  so every grid row or column becomes a **tridiagonal** system, solved with the **Thomas
-  algorithm**. This is Module 05's `Solve_2D_Convection_Diffusion_homogeneous_Thomas`,
-  generalized to cell-varying κ(x,y) and **v**(x,y) with conservative face-averaged κ.
-  Convection is centered (Module 05) by default, with upwind as an option.
-- **Batched Thomas solver.** The same algorithm, vectorized across all grid lines at once.
-  It's about 15× faster, which keeps the app interactive in Pyodide.
-- **Strang splitting:** reaction(Δt/2), then ADI(Δt), then reaction(Δt/2). The reaction step
-  integrates the burning and cooling ODE **exactly**.
+- **ADI (Peaceman–Rachford):** each time step is an x-implicit half-step and a y-implicit
+  half-step, so every row and then every column is a tridiagonal system. With constant
+  coefficients it is exactly Module 05's `Solve_2D_Convection_Diffusion_homogeneous_Thomas`
+  (checked in `tests/test_solver.py`); here κ and **v** can change from cell to cell.
+- **Thomas algorithm:** solves each tridiagonal system in O(N). The batched version solves all
+  rows (or columns) at once with NumPy, which is about 15× faster.
+- **Splitting:** burn for Δt/2, ADI for Δt, burn for Δt/2. The burning step uses the exact
+  solution of its ODE.
 
-See **[docs/solver_walkthrough.md](docs/solver_walkthrough.md)** for a step-by-step
-explanation that follows the code.
+## Verification ([notebooks/verification.ipynb](notebooks/verification.ipynb))
 
-## Verification (notebook: [notebooks/verification.ipynb](notebooks/verification.ipynb))
+- **Test problem:** a Gaussian hot spot carried by a uniform wind while it diffuses
+  (κ = 5 m²/s, **v** = (0.5, 0.25) m/s). The exact solution is a Gaussian that drifts and spreads;
+  the notebook derives it (heat-kernel solution plus a moving frame; Carslaw & Jaeger, Crank).
+- **Result:** the maximum error is 4·10⁻³ against a peak of 0.29 at Δx = 10 m, and the solver is
+  second order in both Δx and Δt (measured p ≈ 2.0).
+- **Burning cell:** `combustion_step` matches the exact solution to about 10⁻¹² °C.
 
-The notebook imports the same `wildfire_sim` code the app uses and runs in about 30 s.
-
-- **Test problem.** A Gaussian hot spot carried by a uniform wind on flat ground with no
-  fuel. It uses the app's default κ = 5 m²/s and a wind advection of (0.5, 0.25) m/s, and
-  exercises diffusion, convection, ADI, the Thomas algorithm and the boundary conditions.
-  Its exact solution is a Gaussian that drifts with the wind and spreads by diffusion.
-- **Results.** The maximum error is 4·10⁻³ at Δx = 10 m, against a peak value of 0.29.
-  The solver is **2nd order in Δx** (p = 1.87 → 2.01) and **2nd order in Δt** (p = 2.00).
-- **Fire step.** A single burning cell is compared with the exact solution of its ODE;
-  `combustion_step` matches it to about 10⁻¹² °C for every Δt.
-
-The notebook ends with the agreement, the discrepancies (a small phase lag in the centered
-convection term) and the limitations.
-
-Consistency with the course's Module 05 solver (agreement to machine precision) and the
-accuracy of the slope calculation are checked in the pytest suite (`tests/`).
-
-## Working example with expected results
+## Working example
 
 ```bash
 python examples/run_example.py
 ```
 
-Runs two cases without the UI and writes `examples/example_result.png`. The expected output
-is in [examples/expected_output.txt](examples/expected_output.txt), and `tests/test_example.py`
-checks it automatically:
+The expected output is in [examples/expected_output.txt](examples/expected_output.txt), and
+`tests/test_example.py` checks it.
 
 | Case | Expected result |
 |---|---|
-| A. Grass, 10 m/s westerly wind, line ignition, 600 s | **109.7 ha** burned; head fire ran **873 m** east, backing fire only **24 m** west |
-| B. Shrub on a 35° ridge, no wind, 1200 s | **26.9 ha** burned; front ran **372 m** uphill (east) and only **18 m** downhill |
+| A. Grass, 10 m/s west wind, 600 s | 109.7 ha burned; head fire 873 m east, backing fire 24 m west |
+| B. Shrub on a 35° ridge, no wind, 1200 s | 26.9 ha burned; 372 m uphill, 18 m downhill |
 
-In the app, the **Guided scenario** menu loads six ready-made experiments, each with notes
-on what to look for.
+In the app, the **Guided scenario** menu has two groups: **Tutorial steps** 1–6, which follow
+`notebooks/how_the_fire_model_works.ipynb` (heat source off and on, wind, slope, fuel types,
+everything together), and **Applications** (wind-driven grass fire, firebreak test, canyon, real
+terrain). Each comes with notes on what to look for.
 
-## Repository layout
+## Files
 
 ```
-src/wildfire_sim/              SIMULATION (standalone, importable, no UI code)
-  thomas.py                    Thomas algorithm: Module 05 TDMAsolver + batched version
-  adi.py                       variable-coefficient ADI solver (the PDE discretization)
-  combustion.py                fuel depletion, heat release, cooling (exact ODE update)
-  model.py                     FireModel: parameters, initial/boundary conditions, time loop
-  terrain.py                   synthetic landscapes, DEM parsing, centered-difference slope
-  vegetation.py                fuel classes and vegetation maps
-  geodata.py                   real elevation + land cover download (browser-compatible)
-app.py                         USER INTERFACE (Panel/Bokeh); runs in the Pyodide Web Worker
-scripts/build_site.py          builds the static site (panel convert --to pyodide-worker)
-.github/workflows/deploy.yml   GitHub Actions: tests -> build -> deploy to GitHub Pages
-notebooks/verification.ipynb   verification notebook (executed, outputs saved)
-examples/                      working example + expected output
-tests/                         pytest suite (incl. a verbatim copy of the Module 05 solver)
-data/                          sample DEM and vegetation grid for the upload widgets
-docs/solver_walkthrough.md     the PDE and solver, explained step by step
+src/wildfire_sim/            the simulation (no interface code)
+  solver.py                  Thomas algorithm + ADI          <- the course method
+  fire_model.py              PDE, initial/boundary conditions, time loop, burning step
+  landscape.py               slope, made-up terrains, vegetation, file reading
+  geodata.py                 optional download of real elevation and land cover
+app.py                       the interface (Panel/Bokeh); runs in the Pyodide Web Worker
+notebooks/verification.ipynb             verification against exact solutions
+notebooks/how_the_fire_model_works.ipynb the fire terms, one demo at a time
+examples/                    working example and its expected output
+tests/                       pytest checks (includes a copy of the Module 05 solver)
+docs/solver_walkthrough.md   the PDE and solver explained step by step
+data/                        sample DEM and vegetation grid for the upload buttons
+scripts/build_site.py        builds the browser version
+.github/workflows/deploy.yml test -> build -> publish to GitHub Pages
 ```
 
-## Running from a fresh download
+## Running it
 
 ```bash
-git clone <repo-url> && cd <repo>
 python -m venv .venv
-.venv/Scripts/activate              # Windows  (macOS/Linux: source .venv/bin/activate)
+.venv/Scripts/activate              # Windows (macOS/Linux: source .venv/bin/activate)
 pip install -r requirements.txt
 pip install -e .
-pytest -q                           # 21 tests
+pytest -q                           # tests
 python examples/run_example.py      # working example
 jupyter notebook notebooks/verification.ipynb
-panel serve app.py --show           # the app with a local Python server
-python scripts/build_site.py        # the browser (Pyodide) build -> ./site
-python -m http.server -d site 8000  # preview it at http://localhost:8000
+panel serve app.py --show           # the app, served by local Python
+python scripts/build_site.py        # browser version -> ./site
+python -m http.server -d site 8000  # open http://localhost:8000
 ```
 
-## Browser application: dependencies and versions
+To deploy, push to GitHub and set **Settings → Pages → Source** to **GitHub Actions**. Every push
+to `main` then runs the tests, builds the site and publishes it.
 
-The site is generated by `panel convert app.py --to pyodide-worker`
-(see [scripts/build_site.py](scripts/build_site.py)):
+## Browser versions
 
 | Component | Version / source |
 |---|---|
-| Pyodide (CPython compiled to WebAssembly) | **v0.29.3**, from `cdn.jsdelivr.net/pyodide/v0.29.3` |
-| Panel | **1.9.4** (wheel from `cdn.holoviz.org`) |
-| Bokeh | **3.9.2** (wheel from `cdn.holoviz.org`) |
-| numpy, pillow, contourpy | the builds bundled with Pyodide 0.29.3 |
-| xyzservices, pyodide-http | pure-Python wheels installed by micropip |
-| wildfire_sim 0.1.0 | this repository, built as a wheel and packed into `app.resources.zip` |
+| Pyodide | v0.29.3, from `cdn.jsdelivr.net/pyodide/v0.29.3` |
+| Panel / Bokeh | 1.9.4 / 3.9.2, from `cdn.holoviz.org` |
+| numpy, pillow, contourpy | the builds that come with Pyodide 0.29.3 |
+| xyzservices, pyodide-http | installed by micropip |
+| wildfire_sim 0.1.0 | this repository, packed into `app.resources.zip` |
 
-`app.html` is the page and `app.js` is the Web Worker that boots Pyodide, installs the
-packages above and runs `app.py`. The Pyodide version is set by the Panel version pinned in
-`requirements.txt`. The first visit downloads about 30 MB (cached afterwards), so start-up
-takes 10–30 s.
-
-**Deploying:** push to GitHub, then go to **Settings → Pages → Source** and choose
-**GitHub Actions**. Each push to `main` then runs the tests, builds the site and publishes it.
+The first visit downloads about 30 MB (cached afterwards), so it takes 10–30 s to start.
 
 ## Data sources
 
-- **Elevation:** AWS Terrain Tiles (Terrarium encoding; Mapzen; SRTM, USGS 3DEP, GMTED,
-  ETOPO1). <https://registry.opendata.aws/terrain-tiles/>
-- **Land cover:** Esri / Impact Observatory / Microsoft, Sentinel-2 10 m Land Use/Land Cover
+- **Elevation:** AWS Terrain Tiles (Mapzen; SRTM, USGS 3DEP, GMTED, ETOPO1).
+  <https://registry.opendata.aws/terrain-tiles/>
+- **Land cover:** Esri / Impact Observatory / Microsoft Sentinel-2 10 m Land Use/Land Cover
   (2023), CC BY 4.0. <https://livingatlas.arcgis.com/landcover/>
-- **Map tiles in the location picker:** Esri World Topographic Map.
+- **Map tiles:** Esri World Topographic Map.
 
-Both datasets are fetched directly by the browser. The chosen coordinates are sent to
-those services.
+The browser downloads these directly, so the chosen coordinates are sent to those services.
 
 ## References
 
-- Shragge, J. (2019). GPGN436/536 Geophysical Computing, Module 05: *Parabolic PDEs*
-  (Thomas algorithm and 2-D ADI convection–diffusion code).
+- Shragge, J. (2019). GPGN436/536 Geophysical Computing, Module 05: *Parabolic PDEs*.
   <https://github.com/jinwar/GeophysicsComputing_GPGN436536>
 - Peaceman, D. W., & Rachford, H. H. (1955). The numerical solution of parabolic and elliptic
   differential equations. *J. SIAM*, 3(1), 28–41.
 - Thomas, L. H. (1949). Elliptic problems in linear difference equations over a network.
   Watson Sci. Comput. Lab. Report, Columbia University.
+- Carslaw, H. S., & Jaeger, J. C. (1959). *Conduction of Heat in Solids* (2nd ed.). Oxford
+  University Press.
+- Crank, J. (1975). *The Mathematics of Diffusion* (2nd ed.). Oxford: Clarendon Press.
+- Fischer, H. B., List, E. J., Koh, R. C. Y., Imberger, J., & Brooks, N. H. (1979). *Mixing in
+  Inland and Coastal Waters*. Academic Press.
 - Strang, G. (1968). On the construction and comparison of difference schemes.
   *SIAM J. Numer. Anal.*, 5(3), 506–517.
 - Rothermel, R. C. (1972). *A mathematical model for predicting fire spread in wildland fuels.*
-  USDA Forest Service Research Paper INT-115. (tan²θ slope factor)
+  USDA Forest Service Research Paper INT-115.
 - Weber, R. O. (1991). Modelling fire spread through fuel beds. *Prog. Energy Combust. Sci.*,
-  17, 67–82. (reaction–diffusion fire-spread models)
+  17, 67–82.
 - Software: NumPy, Panel, Bokeh, Pyodide, contourpy, Pillow, xyzservices, Matplotlib, Jupyter.
 
 ## AI-use statement
 
 > *Draft: edit it so it accurately describes your own process before you submit.*
 
-This project was developed with **Claude Code** (Anthropic; Claude Opus 5.5 model) as an AI
-coding agent. I chose the geophysical problem (2-D wildfire spread with fuel feedback), the
-numerical method (Module 05 ADI + Thomas), and the features (wind, slope, vegetation, DEM
-upload and real-location data). I also made the design decisions: realistic default spread
-rates with fast-forward controls, keeping Module 05's centered convection scheme as the
-default, and using real land-cover data.
+I built this project with Claude Code (Anthropic, Claude Opus 5.5 model) as an AI coding
+assistant. I chose the problem (2-D wildfire spread with fuel feedback), the numerical method
+(Module 05 ADI + Thomas) and the features (wind, slope, vegetation, DEM upload, real-location
+data), and made the main design decisions: realistic default spread rates, Module 05's centered
+convection scheme as the default, real land-cover data, and a short verification notebook.
 
-The AI agent helped by:
+The AI assistant helped with:
 
-- generating and organizing the Python simulation package, the Panel/Pyodide interface,
-  the GitHub Actions workflow and the build script;
-- generalizing the Module 05 ADI solver to variable coefficients and vectorizing the
-  Thomas algorithm;
-- finding browser-accessible elevation and land-cover sources;
-- writing the tests, the verification notebook and the documentation, including the
-  code comments and the solver walkthrough;
-- debugging the browser build and calibrating default parameters against typical
-  wildfire spread rates.
+- writing and organizing the simulation package, the Panel/Pyodide interface, the GitHub Actions
+  workflow and the build script;
+- extending the Module 05 ADI solver to variable coefficients and vectorizing the Thomas algorithm;
+- finding elevation and land-cover sources that work from the browser;
+- writing the tests, the notebooks, the code comments and the documentation, and cleaning up the
+  code for readability;
+- debugging the browser build and tuning the default parameters to typical spread rates.
 
-I reviewed the code, ran the tests and the verification notebook, checked the results
-against the analytical solutions and the Module 05 code, and I'm responsible for the
-scientific correctness of the submission.
+I reviewed the code, ran the tests and notebooks, checked the results against the exact solutions
+and the Module 05 code, and I'm responsible for the scientific correctness of the submission.
