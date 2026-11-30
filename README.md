@@ -2,24 +2,27 @@
 
 GPGN 436/536 Final Project, Fall 2026
 
-**Live app:** `https://<your-username>.github.io/<repo-name>/` (replace after the first deploy)
+**Live app:** <https://emilylamena.github.io/wildfire-simulation/>
 
 A wildfire spread simulator that runs entirely in the browser. The Python code runs in Pyodide
 inside a Web Worker, so there's no server, and GitHub Actions publishes it to GitHub Pages.
 
-## The problem
+## The Geophysical Problem
 
 How do wind, slope and fuel type control how fast a wildfire spreads and what shape it takes?
 
-- Fires run downwind as a fast head fire and back slowly into the wind.
-- Fires run uphill much faster than downhill.
+- Fires run downwind as a fast head fire and back slowly into the wind (wind leans the flames
+  forward to preheat new fuel, feeds the fire fresh oxygen, and carries burning embers ahead of
+  the main fire).
+- Fires run uphill much faster than downhill (rising heat preheats the unburned fuel above the
+  flames, and on a slope the flames sit closer to the vegetation uphill).
 - Grass burns fast and briefly; timber burns slowly and for a long time.
 - Gaps in fuel (roads, rock, water) stop a fire unless enough heat gets across them.
 
 In the app you can change the wind, diffusivity, burn rate, terrain, vegetation and ignition, and
 watch the temperature, the charred area and the burned area over time, all in physical units.
 
-## Where the course material is
+## Where the Course Material Is
 
 | Course topic | File | Function |
 |---|---|---|
@@ -34,7 +37,7 @@ watch the temperature, the charred area and the burned area over time, all in ph
 
 [docs/solver_walkthrough.md](docs/solver_walkthrough.md) goes through the PDE and the solver step by step.
 
-## Equations
+## Governing Equations
 
 $$\frac{\partial \phi}{\partial t} + \mathbf{v}\cdot\nabla\phi = \nabla\cdot(\kappa\nabla\phi) + Q - \lambda(\phi - T_{\mathrm{amb}}), \qquad \frac{\partial F}{\partial t} = -r \ \text{ while } \phi > T_{\mathrm{ign}},\ F>0, \qquad Q = H\,r$$
 
@@ -57,7 +60,7 @@ is charred.
 - **Boundary conditions:** φ = 20 °C on all four edges (Dirichlet).
 - With no wind or slope, fronts move about 0.25 m/s in timber, 0.4 m/s in shrub and 0.75 m/s in grass.
 
-## Numerical method (Module 05)
+## Numerical Method (Module 05)
 
 - **ADI (Peaceman–Rachford):** each time step is an x-implicit half-step and a y-implicit
   half-step, so every row and then every column is a tridiagonal system. With constant
@@ -77,7 +80,7 @@ is charred.
   second order in both Δx and Δt (measured p ≈ 2.0).
 - **Burning cell:** `combustion_step` matches the exact solution to about 10⁻¹² °C.
 
-## Working example
+## Working Example with Expected Results
 
 ```bash
 python examples/run_example.py
@@ -115,7 +118,7 @@ scripts/build_site.py        builds the browser version
 .github/workflows/deploy.yml test -> build -> publish to GitHub Pages
 ```
 
-## Running it
+## Running It
 
 ```bash
 python -m venv .venv
@@ -133,7 +136,7 @@ python -m http.server -d site 8000  # open http://localhost:8000
 To deploy, push to GitHub and set **Settings → Pages → Source** to **GitHub Actions**. Every push
 to `main` then runs the tests, builds the site and publishes it.
 
-## Browser versions
+## Browser Versions
 
 | Component | Version / source |
 |---|---|
@@ -145,7 +148,7 @@ to `main` then runs the tests, builds the site and publishes it.
 
 The first visit downloads about 30 MB (cached afterwards), so it takes 10–30 s to start.
 
-## Data sources
+## Data Sources
 
 - **Elevation:** AWS Terrain Tiles (Mapzen; SRTM, USGS 3DEP, GMTED, ETOPO1).
   <https://registry.opendata.aws/terrain-tiles/>
@@ -176,9 +179,7 @@ The browser downloads these directly, so the chosen coordinates are sent to thos
   17, 67–82.
 - Software: NumPy, Panel, Bokeh, Pyodide, contourpy, Pillow, xyzservices, Matplotlib, Jupyter.
 
-## AI-use statement
-
-> *Draft: edit it so it accurately describes your own process before you submit.*
+## AI-Use Statement
 
 I built this project with Claude Code (Anthropic, Claude Opus 5.5 model) as an AI coding
 assistant. I chose the problem (2-D wildfire spread with fuel feedback), the numerical method
@@ -190,11 +191,12 @@ The AI assistant helped with:
 
 - writing and organizing the simulation package, the Panel/Pyodide interface, the GitHub Actions
   workflow and the build script;
-- extending the Module 05 ADI solver to variable coefficients and vectorizing the Thomas algorithm;
+- extending the Module 05 ADI solver to variable coefficients and vectorizing the Thomas algorithm
+  for faster computation;
 - finding elevation and land-cover sources that work from the browser;
 - writing the tests, the notebooks, the code comments and the documentation, and cleaning up the
   code for readability;
 - debugging the browser build and tuning the default parameters to typical spread rates.
 
 I reviewed the code, ran the tests and notebooks, checked the results against the exact solutions
-and the Module 05 code, and I'm responsible for the scientific correctness of the submission.
+and the Module 05 code, and I understand that I am responsible for the scientific correctness of the submission.
