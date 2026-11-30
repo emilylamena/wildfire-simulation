@@ -160,7 +160,7 @@ The browser downloads these directly, so the chosen coordinates are sent to thos
 
 ## References
 
-- Shragge, J. (2019). GPGN436/536 Geophysical Computing, Module 05: *Parabolic PDEs*.
+- Jin, G., Shragge, J. (2019). GPGN436/536 Geophysical Computing, Module 05: *Parabolic PDEs*.
   <https://github.com/jinwar/GeophysicsComputing_GPGN436536>
 - Peaceman, D. W., & Rachford, H. H. (1955). The numerical solution of parabolic and elliptic
   differential equations. *J. SIAM*, 3(1), 28–41.
