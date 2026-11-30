@@ -1038,7 +1038,8 @@ class WildfireApp:
             pn.pane.HTML("<small>Convection scheme</small>", margin=(0, 8)), self.scheme,
             with_tip(self.dt_slider), self.grid_select,
             pn.pane.Markdown(
-                "The defaults are realistic: fronts move about 0.25–1 m/s, so a 1.5 km domain "
+                "The defaults were tuned by hand so fronts move about 0.25–1 m/s (the pace of a "
+                "wind-driven fire; calm-air fires are slower), so a 1.5 km domain "
                 "takes 15–45 simulated minutes. Use **Speed** above the map to fast-forward.",
                 styles={"font-size": "11.5px"}, margin=(4, 8)),
             name="Advanced", **sw)

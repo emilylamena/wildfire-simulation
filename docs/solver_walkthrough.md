@@ -186,8 +186,8 @@ tan θ = |∇z| gives the slope angle, and ∇z/|∇z| gives the uphill directio
 - **How are the boundaries handled?** φ = T_amb is fixed on the edges, and those known values
   are moved to the right-hand side of each tridiagonal system.
 - **Why is κ so large (5 m²/s)?** It's an *effective* diffusivity for radiation and turbulence at
-  the scale of the fire front, calibrated so spread rates are realistic (0.25–0.75 m/s with no
-  wind). It isn't the molecular value.
+  the scale of the fire front, tuned by hand so fronts move 0.25–0.75 m/s with no wind (the
+  order of a wind-driven fire; real fires in calm air are slower). It isn't the molecular value.
 - **What's left out?** Ember spotting, fuel moisture, the fire changing the wind, 3-D flame
   shape, and terrain-steered wind. The results are qualitative, not operational forecasts.
 - **What changed from Module 05?** κ and **v** vary per cell (with face-averaged κ), Thomas is

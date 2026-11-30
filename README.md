@@ -59,6 +59,8 @@ is charred.
 - **Initial conditions:** φ = 20 °C everywhere, ignition discs at 900 °C, F = F₀ from the vegetation.
 - **Boundary conditions:** φ = 20 °C on all four edges (Dirichlet).
 - With no wind or slope, fronts move about 0.25 m/s in timber, 0.4 m/s in shrub and 0.75 m/s in grass.
+  These values were tuned by hand, not fitted to fire data: with wind they are the right order for
+  a wind-driven fire, but real fires in calm air spread much more slowly.
 
 ## Numerical Method (Module 05)
 
@@ -160,7 +162,8 @@ The browser downloads these directly, so the chosen coordinates are sent to thos
 
 ## References
 
-- Shragge, J. (2019). GPGN436/536 Geophysical Computing, Module 05: *Parabolic PDEs*.
+- Jin, G., & Shragge, J. GPGN436/536 Geophysical Computing, Module 05: *Parabolic PDEs*
+  (course notebook, Colorado School of Mines; accessed Nov. 2026).
   <https://github.com/jinwar/GeophysicsComputing_GPGN436536>
 - Peaceman, D. W., & Rachford, H. H. (1955). The numerical solution of parabolic and elliptic
   differential equations. *J. SIAM*, 3(1), 28–41.
@@ -184,7 +187,7 @@ The browser downloads these directly, so the chosen coordinates are sent to thos
 I built this project with Claude Code (Anthropic, Claude Opus 5.5 model) as an AI coding
 assistant. I chose the problem (2-D wildfire spread with fuel feedback), the numerical method
 (Module 05 ADI + Thomas) and the features (wind, slope, vegetation, DEM upload, real-location
-data), and made the main design decisions: realistic default spread rates, Module 05's centered
+data), and made the main design decisions: default spread rates fast enough to watch, Module 05's centered
 convection scheme as the default, real land-cover data, and a short verification notebook.
 
 The AI assistant helped with:
@@ -196,7 +199,7 @@ The AI assistant helped with:
 - finding elevation and land-cover sources that work from the browser;
 - writing the tests, the notebooks, the code comments and the documentation, and cleaning up the
   code for readability;
-- debugging the browser build and tuning the default parameters to typical spread rates.
+- debugging the browser build and tuning the default parameters by hand to give plausible spread rates.
 
 I reviewed the code, ran the tests and notebooks, checked the results against the exact solutions
 and the Module 05 code, and I understand that I am responsible for the scientific correctness of the submission.
