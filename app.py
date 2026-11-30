@@ -13,7 +13,9 @@ import time
 import numpy as np
 import panel as pn
 from bokeh.models import (Arrow, ColorBar, ColumnDataSource, CustomJS, HoverTool,
-                          Label, LinearColorMapper, NumeralTickFormatter, Range1d, VeeHead)
+                          Label, LabelSet, LinearColorMapper, NumeralTickFormatter, Range1d,
+                          VeeHead)
+from numpy.lib.stride_tricks import sliding_window_view
 from bokeh.palettes import Greys256, Inferno256
 from bokeh.plotting import figure
 from bokeh.plotting.contour import contour_data
@@ -79,7 +81,8 @@ from the west (270°). The convection velocity is c_w·U = 0.04 × 10 = **0.4 m/
         terrain="Steep mountain ridge", veg="Uniform shrub / brush", wind_speed=0, wind_dir=270,
         ignition="Center point",
         notes="""**Step 4: slope is the second part of v.** No wind. The fire starts on the west side of a
-north–south ridge (the crest is at x ≈ 930 m; follow the contour lines). The slope push is
+north–south ridge (the crest is at x ≈ 930 m, marked ▲ high; follow the contour lines). The
+slope push is
 c_s·tan²θ, pointing uphill. Watch for:
 * the fire running **east, uphill**, much faster than it creeps west (downhill);
 * it **slowing down** after the crest, where uphill points back to the west.
@@ -107,7 +110,7 @@ After 15 minutes the fronts are at roughly 930 m (grass), 555 m (shrub) and 440 
 south-west wind and three spot fires. Every term in the PDE is on: diffusion, wind and slope
 convection, the burning source and cooling. Watch for:
 * fast runs through grass and slow progress in timber;
-* fronts bending around the hills;
+* fronts bending around the hills (▲ hilltops, ▼ valley bottoms) and speeding up on the way up;
 * fires **merging**: where two fronts meet, the fuel between them is gone (F = 0), so they stop.""",
     ),
     "Wind-driven grass fire": dict(
@@ -252,6 +255,74 @@ def veg_legend_html():
             f"<th>wind×</th></tr>{rows}</table></details>")
 
 
+def local_extremes(z, kind="max", n_max=2):
+    """Grid indices (i, j) of up to n_max hilltops (kind="max") or valley bottoms ("min").
+
+    A cell counts if it is the highest (or lowest) point within a window about a sixth of
+    the map across, sits in the top (or bottom) half of the elevation range, and the ground
+    really drops (rises) on both sides of it in x or in y, so the edge of a plain slope
+    doesn't count. A second point only counts if there is a dip between it and the first."""
+    s = z if kind == "max" else -z                 # a valley bottom is a hilltop of -z
+    ny, nx = s.shape
+    relief = s.max() - s.min()
+    w = max(3, (min(z.shape) // 6) | 1)            # odd window width [cells]
+    h = w // 2                                     # half window [cells]
+    pad = np.pad(s, h, mode="edge")
+    near = sliding_window_view(pad, w, axis=1).max(axis=-1)    # max along each row...
+    near = sliding_window_view(near, w, axis=0).max(axis=-1)   # ...then along each column
+    cand = np.argwhere((s >= near) & (s >= s.max() - 0.5 * relief))
+    cand = sorted(cand, key=lambda ij: -s[ij[0], ij[1]])       # highest first
+    drop = 0.05 * relief                           # how much lower the sides must be
+
+    def stands_out(i, j):                          # lower on both sides along x or along y?
+        along_x = h <= j < nx - h and max(s[i, j - h], s[i, j + h]) < s[i, j] - drop
+        along_y = h <= i < ny - h and max(s[i - h, j], s[i + h, j]) < s[i, j] - drop
+        return along_x or along_y
+
+    def same_top(a, b):                            # no real dip on the straight line a -> b?
+        t = np.linspace(0, 1, 25)
+        ii = np.round(a[0] + t * (b[0] - a[0])).astype(int)
+        jj = np.round(a[1] + t * (b[1] - a[1])).astype(int)
+        return s[ii, jj].min() > min(s[tuple(a)], s[tuple(b)]) - 0.15 * relief
+
+    keep = []
+    for ij in cand:
+        if stands_out(*ij) and not any(same_top(ij, k) for k in keep):
+            keep.append(ij)
+        if len(keep) == n_max:
+            break
+    return keep
+
+
+def veg_label_spots(veg, n_side=4):
+    """Where to write each fuel class name: (class code, i, j) for the map labels.
+
+    The map is cut into n_side x n_side blocks; a block that is mostly (60 %+) one class
+    gets a label, at most two per class. Classes too thin for any block (roads, rivers)
+    get one label at their cell nearest their centre."""
+    v = veg.astype(int)
+    ny, nx = v.shape
+    found = {}                                     # class -> [(purity, i, j), ...]
+    for bi in range(n_side):
+        for bj in range(n_side):
+            i0, i1 = bi * ny // n_side, (bi + 1) * ny // n_side   # block rows
+            j0, j1 = bj * nx // n_side, (bj + 1) * nx // n_side   # block columns
+            counts = np.bincount(v[i0:i1, j0:j1].ravel(), minlength=N_CLASSES)
+            c = int(counts.argmax())               # most common class in the block
+            purity = counts[c] / counts.sum()
+            if purity >= 0.6:
+                found.setdefault(c, []).append((purity, (i0 + i1) // 2, (j0 + j1) // 2))
+    per_class = 1 if len(found) == 1 else 2        # one label is enough for a uniform map
+    spots = [(c, i, j) for c, lst in found.items()
+             for _, i, j in sorted(lst, reverse=True)[:per_class]]
+    for c in np.unique(v):                         # thin features no block picked up
+        cells = np.argwhere(v == c)
+        if c not in found and len(cells) >= 0.003 * v.size:
+            k = np.argmin(((cells - cells.mean(axis=0)) ** 2).sum(axis=1))
+            spots.append((int(c), *cells[k]))
+    return spots
+
+
 TIPS = {}                                          # help text for each widget (by id)
 
 
@@ -377,6 +448,7 @@ class WildfireApp:
         self.veg_status = pn.pane.Markdown("", styles={"font-size": "11.5px"}, **sw)
         self.show_veg = pn.widgets.Checkbox(name="Fuel tint", value=True, margin=(4, 8))
         self.show_contours = pn.widgets.Checkbox(name="Contours", value=True, margin=(4, 8))
+        self.show_labels = pn.widgets.Checkbox(name="Labels", value=True, margin=(4, 8))
 
         # Advanced tab
         self.T_ign = pn.widgets.FloatSlider(name="Ignition temperature T_ign [°C]", start=150,
@@ -465,6 +537,23 @@ class WildfireApp:
         self.wind_label = Label(x=0, y=0, text="", text_color="#7fd3ff", text_font_size="11px",
                                 background_fill_color="#000", background_fill_alpha=0.4)
         p.add_layout(self.wind_label)
+        # Map labels: fuel class names, and ▲ hilltops / ▼ valley bottoms with their elevation
+        self.src_veg_labels = ColumnDataSource(dict(x=[], y=[], text=[]))
+        self.veg_labels = LabelSet(x="x", y="y", text="text", source=self.src_veg_labels,
+                                   text_align="center", text_baseline="middle",
+                                   text_font_size="10.5px", text_font_style="italic",
+                                   text_color="#fff", background_fill_color="#000",
+                                   background_fill_alpha=0.45)
+        p.add_layout(self.veg_labels)
+        self.src_terrain_marks = ColumnDataSource(dict(x=[], y=[], marker=[], color=[], text=[]))
+        self.terrain_dots = p.scatter("x", "y", marker="marker", fill_color="color", size=12,
+                                      line_color="#000", source=self.src_terrain_marks)
+        self.terrain_labels = LabelSet(x="x", y="y", text="text", source=self.src_terrain_marks,
+                                       x_offset=9, y_offset=-7, text_font_size="11px",
+                                       text_font_style="bold", text_color="#fff",
+                                       background_fill_color="#000",
+                                       background_fill_alpha=0.55)
+        p.add_layout(self.terrain_labels)
         # Clicks: JavaScript writes the click position into a data source that Python
         # listens to. This works with `panel serve` and in the Pyodide worker.
         self.src_tap = ColumnDataSource(dict(x=[], y=[]))
@@ -545,6 +634,7 @@ class WildfireApp:
         self.veg_file.param.watch(lambda e: self.on_veg_upload(), "value")
         self.show_veg.param.watch(lambda e: self.toggle_layers(), "value")
         self.show_contours.param.watch(lambda e: self.toggle_layers(), "value")
+        self.show_labels.param.watch(lambda e: self.toggle_layers(), "value")
 
     def set_status(self, text, kind="info"):
         colors = {"info": "#e8f4fb", "run": "#e7f6ea", "pause": "#fff4e0", "done": "#f1eded",
@@ -807,13 +897,42 @@ class WildfireApp:
                 rs = [r for r in fig.renderers if r is not self.contour_renderer]
                 rs.insert(2, self.contour_renderer)    # just above the fuel tint
                 fig.renderers = rs
+        self.refresh_labels()
         self.toggle_layers()
+
+    def refresh_labels(self):
+        """Fuel class names, and ▲ high / ▼ low points with their elevation."""
+        m = self.model
+        z = m.landscape.z
+        W, H = float(m.x[-1]), float(m.y[-1])
+
+        def at(i, j):                              # cell (row i, column j) -> map position [m]
+            return (float(np.clip(m.x[j], 0.07 * W, 0.93 * W)),     # keep labels on the map
+                    float(np.clip(m.y[i], 0.05 * H, 0.95 * H)))
+        xs, ys, texts = [], [], []
+        for c, i, j in veg_label_spots(m.veg):
+            x, y = at(i, j)
+            xs.append(x); ys.append(y); texts.append(VEG_CLASSES[c].name)
+        self.src_veg_labels.data = dict(x=xs, y=ys, text=texts)
+
+        marks = dict(x=[], y=[], marker=[], color=[], text=[])
+        if z.max() - z.min() > 5.0:                # no markers on (nearly) flat ground
+            for kind, marker, color, word in (("max", "triangle", "#fff", "high"),
+                                              ("min", "inverted_triangle", "#7fd3ff", "low")):
+                for i, j in local_extremes(z, kind):
+                    x, y = at(i, j)
+                    marks["x"].append(x); marks["y"].append(y)
+                    marks["marker"].append(marker); marks["color"].append(color)
+                    marks["text"].append(f"{word} {z[i, j]:,.0f} m")
+        self.src_terrain_marks.data = marks
         self.update_wind_arrow()
 
     def toggle_layers(self):
         self.veg_renderer.visible = self.show_veg.value
         if self.contour_renderer is not None:
             self.contour_renderer.visible = self.show_contours.value
+        for r in (self.veg_labels, self.terrain_dots, self.terrain_labels):
+            r.visible = self.show_labels.value
 
     def update_wind_arrow(self):
         m, p = self.model, self.params
@@ -908,7 +1027,7 @@ class WildfireApp:
             pn.pane.HTML("<small>Or upload a class grid (codes 0–9, first row = north):</small>",
                          margin=(0, 8)),
             self.veg_file, self.veg_status, pn.pane.HTML(veg_legend_html(), margin=(0, 8)),
-            section("Map layers"), pn.Row(self.show_veg, self.show_contours),
+            section("Map layers"), pn.Row(self.show_veg, self.show_contours, self.show_labels),
             name="Landscape", **sw)
         adv_tab = pn.Column(
             section("Combustion"), self.T_ign, with_tip(self.heat_yield), self.cooling,
