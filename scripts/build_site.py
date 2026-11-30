@@ -45,6 +45,19 @@ def main():
          "--out", SITE, "--title", "2-D Wildfire Propagation",
          "--requirements", *REQUIREMENTS, f"./{wheel}"], cwd=STAGE)               # step 2
 
+    # Panel 1.9.4 itself asks for "panel-material-ui>=0.10", and micropip answers that with the
+    # newest release (0.17+, which needs Panel 1.10) even though the pin is in the same list.
+    # Installing the pinned version first, on its own, means Panel's request is already met.
+    worker = os.path.join(SITE, "app.js")
+    with open(worker, encoding="utf-8") as f:
+        js = f.read()
+    main_install = "      await micropip.install(["
+    assert js.count(main_install) == 1, "panel convert changed app.js; update this step"
+    js = js.replace(main_install, "      await micropip.install('panel-material-ui==0.16.7', deps=False);\n"
+                    + main_install)
+    with open(worker, "w", encoding="utf-8") as f:
+        f.write(js)
+
     with open(os.path.join(SITE, "index.html"), "w", encoding="utf-8") as f:     # step 3
         f.write('<!doctype html><meta charset="utf-8"><title>2-D Wildfire Propagation</title>'
                 '<meta http-equiv="refresh" content="0; url=app.html">'
